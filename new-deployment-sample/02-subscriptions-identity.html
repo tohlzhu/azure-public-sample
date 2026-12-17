@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>02 · 订阅与身份 — 海外 Azure 实施指南</title>
+<meta name="description" content="按部门拆分的多订阅模型、订阅与资源组概念、Entra ID 安全主体四类型、Azure RBAC 三要素与自定义角色。">
+<link rel="stylesheet" href="./assets/style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <div class="bar">
+    <a class="brand" href="./index.html">
+      <svg class="logo" viewBox="0 0 23 23" aria-hidden="true"><rect x="1" y="1" width="10" height="10" fill="#f25022"/><rect x="12" y="1" width="10" height="10" fill="#7fba00"/><rect x="1" y="12" width="10" height="10" fill="#00a4ef"/><rect x="12" y="12" width="10" height="10" fill="#ffb900"/></svg>
+      海外 Azure 实施指南 <small>Azure Landing Guide</small>
+    </a>
+    <nav class="top-nav">
+      <a href="./01-planning-governance.html">规划治理</a>
+      <a href="./02-subscriptions-identity.html" class="active">订阅身份</a>
+      <a href="./03-network-architecture.html">网络</a>
+      <a href="./04-dns-design.html">DNS</a>
+      <a href="./05-resources-capacity.html">资源容量</a>
+      <a href="./06-storage.html">存储</a>
+      <a href="./07-cloud-security.html">安全</a>
+      <a href="./08-deployment-iac.html">部署</a>
+      <a href="./09-operations.html">运维</a>
+    </nav>
+  </div>
+</header>
+
+<div class="breadcrumb"><a href="./index.html">首页</a><span>›</span>02 订阅与身份</div>
+
+<main>
+  <div class="page">
+    <aside class="toc">
+      <strong>本页目录</strong>
+      <a href="#model">多订阅设计</a>
+      <a href="#sub-concept">订阅与资源组</a>
+      <a href="#principal">安全主体四类型</a>
+      <a href="#rbac">Azure RBAC 机制</a>
+      <a href="#scope">Scope 层级与继承</a>
+      <a href="#custom">自定义角色</a>
+      <a href="#checklist">开通检查清单</a>
+    </aside>
+
+    <article class="content">
+      <h1>02 · 订阅与身份</h1>
+      <p class="lead">本章解决"<strong>谁能访问什么</strong>"：用按部门拆分的订阅模型实现成本与权限隔离，用 Entra ID 安全主体与 Azure RBAC 实现精细化授权。权限的"<strong>如何长期治理</strong>"（最小权限、PIM、条件访问）见 <a href="./07-cloud-security.html">第 07 章 云安全</a>。</p>
+
+      <h2 id="model">多订阅设计</h2>
+      <p>考虑到各部门分别管理自己的负载、成本与权限拆分，推荐<strong>每个部门一个订阅</strong>，并维护一个<strong>公共订阅</strong>用于放置 ExpressRoute、堡垒机、DNS Server 等共享服务。每个订阅下维护一个顶层资源组（<code>default-rg</code>），原则上不新建其他资源组。</p>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>Entra ID 用户 / 组</th><th>订阅（示例命名）</th><th>资源组</th><th>负责角色</th><th>业务说明</th></tr></thead>
+        <tbody>
+          <tr><td>global_tsp</td><td>global_tsp</td><td>default-rg</td><td>车联网技术负责人</td><td>车联网 / TSP</td></tr>
+          <tr><td>global_cockpit</td><td>global_cockpit</td><td>default-rg</td><td>座舱技术负责人</td><td>远程驾舱 / 脱困</td></tr>
+          <tr><td>global_map</td><td>global_map</td><td>default-rg</td><td>地图技术负责人</td><td>高精地图 / 调度</td></tr>
+          <tr><td>global_ad</td><td>global_ad</td><td>default-rg</td><td>自驾技术负责人</td><td>自动驾驶 / 感知</td></tr>
+          <tr><td>uae_ops</td><td>uae_ops_new</td><td>default-rg</td><td>海外运维负责人</td><td>公共订阅：专线、堡垒机、DNS</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <div class="callout warn">
+        <span class="t">订阅创建时的固定动作</span>
+        <ul style="margin:6px 0">
+          <li>预算配置：例如 <code>base_budget</code>，金额 <code>&lt;budget-amount&gt;</code>，告警阈值 50%。</li>
+          <li>将对应的 Entra ID 用户配置为该订阅的 <strong>Contributor</strong>（而非 Owner）。</li>
+          <li>在订阅中创建 <strong>Policy：Allowed locations</strong>，限定目标区域（如 UAE North），防止误开到非合规区域。</li>
+          <li>涉及跨境时，确认订阅可用的 ExpressRoute circuit（如 East Asia 香港）。</li>
+        </ul>
+      </div>
+      <figure class="diagram">
+        <svg viewBox="0 0 860 250" role="img" aria-label="按部门拆分的多订阅模型">
+          <g font-family="Segoe UI, sans-serif" font-size="12.5" text-anchor="middle">
+            <rect x="300" y="14" width="260" height="40" rx="8" fill="#5c2d91" />
+            <text x="430" y="39" fill="#fff" font-weight="600">Entra ID 租户（统一身份与 MFA）</text>
+            <line x1="430" y1="54" x2="430" y2="80" stroke="#9b9b9b" stroke-width="1.5"/>
+            <line x1="120" y1="80" x2="740" y2="80" stroke="#9b9b9b" stroke-width="1.5"/>
+            <!-- subs -->
+            <g>
+              <rect x="40" y="80" width="150" height="120" rx="8" fill="#deecf9" stroke="#0078d4"/>
+              <text x="115" y="104" font-weight="600" fill="#004578">global_tsp</text>
+              <text x="115" y="124" font-size="11" fill="#484644">车联网</text>
+              <rect x="62" y="138" width="106" height="44" rx="5" fill="#fff" stroke="#c7e0f4"/>
+              <text x="115" y="165" font-size="11" fill="#484644">default-rg</text>
+            </g>
+            <g>
+              <rect x="205" y="80" width="150" height="120" rx="8" fill="#deecf9" stroke="#0078d4"/>
+              <text x="280" y="104" font-weight="600" fill="#004578">global_cockpit</text>
+              <text x="280" y="124" font-size="11" fill="#484644">座舱 / 脱困</text>
+              <rect x="227" y="138" width="106" height="44" rx="5" fill="#fff" stroke="#c7e0f4"/>
+              <text x="280" y="165" font-size="11" fill="#484644">default-rg</text>
+            </g>
+            <g>
+              <rect x="370" y="80" width="150" height="120" rx="8" fill="#deecf9" stroke="#0078d4"/>
+              <text x="445" y="104" font-weight="600" fill="#004578">global_map / ad</text>
+              <text x="445" y="124" font-size="11" fill="#484644">地图 / 自驾</text>
+              <rect x="392" y="138" width="106" height="44" rx="5" fill="#fff" stroke="#c7e0f4"/>
+              <text x="445" y="165" font-size="11" fill="#484644">default-rg</text>
+            </g>
+            <g>
+              <rect x="590" y="80" width="180" height="120" rx="8" fill="#fde7e9" stroke="#a4262c"/>
+              <text x="680" y="104" font-weight="600" fill="#a4262c">uae_ops（公共）</text>
+              <text x="680" y="124" font-size="11" fill="#484644">专线 · 堡垒机 · DNS</text>
+              <rect x="612" y="138" width="136" height="44" rx="5" fill="#fff" stroke="#efc4c6"/>
+              <text x="680" y="165" font-size="11" fill="#484644">Hub / 共享服务</text>
+            </g>
+            <text x="430" y="228" font-size="11.5" fill="#797775">成本按订阅核算 · 权限按订阅隔离 · 公共能力集中在 uae_ops</text>
+          </g>
+        </svg>
+        <figcaption>图 1 · 按部门拆分的多订阅模型（订阅名称为示例）</figcaption>
+      </figure>
+
+      <h2 id="sub-concept">订阅与资源组概念</h2>
+      <p><strong>订阅（Subscription）</strong>是组织和管理 Azure 资源访问、计费与使用的核心单元，所有资源都必须属于某个订阅。</p>
+      <ul>
+        <li><strong>成本管理</strong>：可在 Cost Management 中按订阅维度查看与分摊成本。</li>
+        <li><strong>权限隔离</strong>：可按项目划分订阅以分离权限。例如自驾团队对 <code>global_ad</code> 拥有完整权限，但对 <code>global_map</code> 可以没有任何权限。</li>
+      </ul>
+      <h3>订阅常见限制（参考官方上限）</h3>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>维度</th><th>默认 / 上限</th></tr></thead>
+        <tbody>
+          <tr><td>资源组数量</td><td>每个订阅可创建大量资源组（无实际硬上限）</td></tr>
+          <tr><td>每区域虚拟机</td><td>最多约 25,000 台</td></tr>
+          <tr><td>每订阅 / 每机型默认 vCPU 配额</td><td>约 350 核（可在线申请提升，见 <a href="./05-resources-capacity.html#quota">配额规划</a>）</td></tr>
+          <tr><td>每订阅虚拟网络</td><td>最多约 1,000 个</td></tr>
+          <tr><td>每区域存储账户</td><td>默认约 250 个，可提额至约 500 个</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p><strong>资源组（Resource Group）</strong>是承载相关资源的容器，任何资源（VM、VNet、数据库等）都必须归属于某订阅下的某个资源组。可对资源组做权限控制，但本类项目实践中<strong>通常只用一个 default-rg、不在资源组层面再细分权限</strong>，以简化管理。</p>
+
+      <h2 id="principal">Entra ID 安全主体四类型</h2>
+      <p>在 Microsoft Entra ID 中，<strong>安全主体（Security Principal）</strong>是可被授予 Azure 资源访问权限的实体。选对类型是精细化授权的前提。</p>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>类型</th><th>定义</th><th>典型场景</th><th>要点</th></tr></thead>
+        <tbody>
+          <tr><td><strong>User</strong></td><td>代表具体的人，独立身份与凭据</td><td>员工登录 Portal / CLI 操作资源</td><td>操作可追溯到个人，支持 MFA / 条件访问；离职需及时禁用</td></tr>
+          <tr><td><strong>User Group</strong></td><td>一组 User 的逻辑集合</td><td>按团队 / 环境分组统一授权</td><td>新人入组即获权限，变更只改组分配；避免组嵌套过深</td></tr>
+          <tr><td><strong>Service Principal</strong></td><td>应用 / 服务的身份，用于非交互式访问</td><td>CI/CD、外部应用集成、自动化脚本（Azure 外部）</td><td>不绑个人；Client Secret 需定期轮换，泄露面较大</td></tr>
+          <tr><td><strong>Managed Identity</strong></td><td>Azure 自动管理的身份，免凭据</td><td>VM / Function 访问 Key Vault、Storage 等 Azure 内部服务</td><td>零凭据、自动轮换 Token，官方首选；仅限 Azure 资源使用</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <div class="callout tip">
+        <span class="t">黄金法则</span>
+        人用 <strong>User</strong>，机器（Azure 内部）用 <strong>Managed Identity</strong>，外部集成用 <strong>Service Principal</strong>，权限分配到 <strong>Group</strong>。
+      </div>
+
+      <h2 id="rbac">Azure RBAC 机制</h2>
+      <p>Azure RBAC 通过<strong>三要素</strong>的组合控制"谁能对什么做什么操作"：</p>
+      <div class="kv">
+        <div class="row"><div class="k">Security Principal（谁）</div><div>User / Group / Service Principal / Managed Identity</div></div>
+        <div class="row"><div class="k">Role Definition（什么操作）</div><div>权限集合，如 Contributor、Reader、自定义角色</div></div>
+        <div class="row"><div class="k">Scope（什么范围）</div><div>Management Group → Subscription → Resource Group → Resource</div></div>
+      </div>
+      <p><strong>公式：</strong><code>Role Assignment = Security Principal + Role Definition + Scope</code></p>
+      <span class="code-label">Azure CLI</span>
+<pre><code># 分配角色（推荐分配给 Group 而非个人）
+az role assignment create \
+  --assignee &lt;group-object-id&gt; \
+  --role "Contributor" \
+  --scope /subscriptions/&lt;subscription-id&gt;/resourceGroups/&lt;rg-name&gt;
+
+# 查看当前分配
+az role assignment list \
+  --scope /subscriptions/&lt;subscription-id&gt; \
+  --output table</code></pre>
+
+      <h2 id="scope">Scope 层级与继承</h2>
+      <figure class="diagram">
+        <svg viewBox="0 0 700 200" role="img" aria-label="RBAC Scope 层级">
+          <g font-family="Segoe UI, sans-serif" font-size="13">
+            <rect x="20" y="20" width="660" height="34" rx="6" fill="#5c2d91"/>
+            <text x="36" y="42" fill="#fff" font-weight="600">Management Group · 策略统一下发</text>
+            <rect x="60" y="64" width="620" height="34" rx="6" fill="#0078d4"/>
+            <text x="76" y="86" fill="#fff" font-weight="600">Subscription · 计费与权限隔离单元</text>
+            <rect x="100" y="108" width="580" height="34" rx="6" fill="#2b88d8"/>
+            <text x="116" y="130" fill="#fff" font-weight="600">Resource Group · 生命周期一致的资源分组</text>
+            <rect x="140" y="152" width="540" height="34" rx="6" fill="#71afe5"/>
+            <text x="156" y="174" fill="#003a66" font-weight="600">Resource · 最细粒度，单个资源</text>
+          </g>
+        </svg>
+        <figcaption>图 2 · 上层 Scope 的角色分配自动继承到所有下层</figcaption>
+      </figure>
+      <ul>
+        <li><strong>继承性</strong>：在 Subscription 分配 Reader → 其下所有 RG 与 Resource 均可读。</li>
+        <li><strong>叠加性</strong>：多个 Role Assignment 取并集（允许 + 允许 = 允许）。</li>
+        <li><strong>Deny 优先</strong>：Deny Assignment 优先于允许，可通过 Policy 创建。</li>
+      </ul>
+
+      <h2 id="custom">自定义角色</h2>
+      <p>当内置角色粒度不合适时，可使用自定义角色精确匹配职能边界（属于最小权限落地的一部分，治理理念见 <a href="./07-cloud-security.html#least">第 07 章</a>）。下表为可按需提供的自定义角色示例：</p>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>#</th><th>自定义角色</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>acr_custom</td><td>镜像仓库 Container Registry 的增删改查</td></tr>
+          <tr><td>2</td><td>aks_custom</td><td>容器服务 AKS 的增删改查</td></tr>
+          <tr><td>3</td><td>cosmosdb_redis_mysql_custom</td><td>CosmosDB / Redis / MySQL / PgSQL 管理员</td></tr>
+          <tr><td>4</td><td>dm_for_vm_custom</td><td>创建和操作数据迁移服务</td></tr>
+          <tr><td>5</td><td>firewall_custom</td><td>Azure 防火墙管理员</td></tr>
+          <tr><td>6</td><td>firewall_readonly_custom</td><td>Azure 防火墙只读用户</td></tr>
+          <tr><td>7</td><td>frontdoor_cdn_custom</td><td>Front Door（CDN）服务的创建与管理</td></tr>
+          <tr><td>8</td><td>lb_appgw_custom</td><td>四层 / 七层负载均衡器管理</td></tr>
+          <tr><td>9</td><td>mysql_flexible_custom</td><td>MySQL 管理员</td></tr>
+          <tr><td>10</td><td>network_custom</td><td>网络管理员：VNet、防火墙、子网、专线等</td></tr>
+          <tr><td>11</td><td>private_dnszone_custom</td><td>Private DNS Zone 读写</td></tr>
+          <tr><td>12</td><td>redis_custom</td><td>Redis Cache 管理员</td></tr>
+        </tbody>
+      </table>
+      </div>
+
+      <h2 id="checklist">订阅开通检查清单</h2>
+      <div class="callout tip">
+        <ul style="margin:6px 0">
+          <li>订阅已创建并归入正确的管理组 ✓</li>
+          <li>预算与告警阈值已配置 ✓</li>
+          <li>对应 Entra ID 用户 / 组已授予 Contributor（限定 Scope）✓</li>
+          <li>Allowed locations 策略已限定目标区域 ✓</li>
+          <li>所有人员账号已启用 MFA、无共用账号 ✓（详见 <a href="./07-cloud-security.html">07</a>）</li>
+          <li>顶层 default-rg 已建立，命名符合 <a href="./08-deployment-iac.html#naming">命名规范</a> ✓</li>
+        </ul>
+      </div>
+
+    </article>
+  </div>
+
+  <div class="pager">
+    <a href="./01-planning-governance.html"><div class="dir">← 上一页</div><div class="ttl">01 项目规划与组织</div></a>
+    <a class="next" href="./03-network-architecture.html"><div class="dir">下一页 →</div><div class="ttl">03 网络架构</div></a>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="inner">
+    <div class="disclaimer"><strong>免责声明：</strong>本文档为通用实施模板，内容基于真实项目经验做匿名化重述。示例的订阅、网段、机型、人员均为占位，需结合实际环境验证；Azure 能力、配额与计费以官方文档与商务约定为准。</div>
+    <div>© 海外 Azure 云项目实施指南 · 架构师实践沉淀 · 仅供实施参考</div>
+  </div>
+</footer>
+
+</body>
+</html>

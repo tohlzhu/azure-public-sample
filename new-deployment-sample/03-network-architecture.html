@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>03 · 网络架构 — 海外 Azure 实施指南</title>
+<meta name="description" content="Hub-Spoke 拓扑、网段规划、子网方案、ExpressRoute Microsoft / Private Peering 设计与地址预留。">
+<link rel="stylesheet" href="./assets/style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <div class="bar">
+    <a class="brand" href="./index.html">
+      <svg class="logo" viewBox="0 0 23 23" aria-hidden="true"><rect x="1" y="1" width="10" height="10" fill="#f25022"/><rect x="12" y="1" width="10" height="10" fill="#7fba00"/><rect x="1" y="12" width="10" height="10" fill="#00a4ef"/><rect x="12" y="12" width="10" height="10" fill="#ffb900"/></svg>
+      海外 Azure 实施指南 <small>Azure Landing Guide</small>
+    </a>
+    <nav class="top-nav">
+      <a href="./01-planning-governance.html">规划治理</a>
+      <a href="./02-subscriptions-identity.html">订阅身份</a>
+      <a href="./03-network-architecture.html" class="active">网络</a>
+      <a href="./04-dns-design.html">DNS</a>
+      <a href="./05-resources-capacity.html">资源容量</a>
+      <a href="./06-storage.html">存储</a>
+      <a href="./07-cloud-security.html">安全</a>
+      <a href="./08-deployment-iac.html">部署</a>
+      <a href="./09-operations.html">运维</a>
+    </nav>
+  </div>
+</header>
+
+<div class="breadcrumb"><a href="./index.html">首页</a><span>›</span>03 网络架构</div>
+
+<main>
+  <div class="page">
+    <aside class="toc">
+      <strong>本页目录</strong>
+      <a href="#topology">Hub-Spoke 拓扑</a>
+      <a href="#cidr">网段规划</a>
+      <a href="#subnet">子网方案</a>
+      <a href="#expressroute">ExpressRoute 配置</a>
+      <a href="#er-microsoft" class="sub">Microsoft Peering</a>
+      <a href="#er-private" class="sub">Private Peering</a>
+      <a href="#reserve">地址预留与扩容</a>
+    </aside>
+
+    <article class="content">
+      <h1>03 · 网络架构</h1>
+      <p class="lead">网络是出海落地的骨架。本章只讲<strong>拓扑、地址与连通性</strong>：Hub-Spoke、网段 / 子网规划、ExpressRoute 跨境专线。<strong>名称解析</strong>（Private DNS、unbound 转发）是独立而紧耦合的话题，单独放在 <a href="./04-dns-design.html">第 04 章 DNS 设计</a>。</p>
+
+      <div class="callout info">
+        <span class="t">网络 / DNS 依赖关系</span>
+        Hub-Spoke 的双向 VNet Peering 既是<strong>网络连通</strong>的基础，也是 <strong>Private DNS Zone 跨 Spoke 共享</strong>的前提。先在本章建好拓扑与 Peering，再到第 04 章配置集中式解析。
+      </div>
+
+      <h2 id="topology">Hub-Spoke 拓扑</h2>
+      <p>每个订阅的资源组下创建一个 VNet，所有部门 VNet 作为 Spoke，与公共订阅中的 Hub（core）VNet 建立<strong>双向 Peering</strong>。Hub 集中承载跨境专线网关、堡垒机、DNS Server 等共享服务。</p>
+      <figure class="diagram">
+        <svg viewBox="0 0 760 320" role="img" aria-label="Hub-Spoke 网络拓扑">
+          <g font-family="Segoe UI, sans-serif" font-size="12.5" text-anchor="middle">
+            <!-- Hub -->
+            <circle cx="380" cy="160" r="78" fill="#deecf9" stroke="#0078d4" stroke-width="2"/>
+            <text x="380" y="150" font-weight="600" fill="#004578">Hub (core) VNet</text>
+            <text x="380" y="168" font-size="11" fill="#484644">10.115.0.0/16</text>
+            <text x="380" y="184" font-size="10.5" fill="#797775">ER GW · DNS · 堡垒机</text>
+            <!-- spokes -->
+            <g>
+              <rect x="40" y="30" width="150" height="56" rx="8" fill="#fff" stroke="#0078d4"/>
+              <text x="115" y="52" font-weight="600" fill="#004578">tsp Spoke</text>
+              <text x="115" y="70" font-size="11" fill="#484644">10.116.0.0/16</text>
+            </g>
+            <g>
+              <rect x="40" y="234" width="150" height="56" rx="8" fill="#fff" stroke="#0078d4"/>
+              <text x="115" y="256" font-weight="600" fill="#004578">cockpit Spoke</text>
+              <text x="115" y="274" font-size="11" fill="#484644">10.117.0.0/16</text>
+            </g>
+            <g>
+              <rect x="570" y="30" width="150" height="56" rx="8" fill="#fff" stroke="#0078d4"/>
+              <text x="645" y="52" font-weight="600" fill="#004578">map Spoke</text>
+              <text x="645" y="70" font-size="11" fill="#484644">10.118.0.0/16</text>
+            </g>
+            <g>
+              <rect x="570" y="234" width="150" height="56" rx="8" fill="#fff" stroke="#0078d4"/>
+              <text x="645" y="256" font-weight="600" fill="#004578">ad Spoke</text>
+              <text x="645" y="274" font-size="11" fill="#484644">10.119.0.0/16</text>
+            </g>
+            <!-- peering lines -->
+            <line x1="190" y1="58" x2="312" y2="135" stroke="#107c10" stroke-width="2"/>
+            <line x1="190" y1="262" x2="312" y2="185" stroke="#107c10" stroke-width="2"/>
+            <line x1="448" y1="135" x2="570" y2="58" stroke="#107c10" stroke-width="2"/>
+            <line x1="448" y1="185" x2="570" y2="262" stroke="#107c10" stroke-width="2"/>
+            <text x="250" y="105" font-size="10.5" fill="#107c10">双向 Peering</text>
+            <!-- ER -->
+            <rect x="300" y="285" width="160" height="30" rx="6" fill="#ca5010"/>
+            <text x="380" y="305" fill="#fff" font-size="11.5" font-weight="600">ExpressRoute · 跨境专线</text>
+            <line x1="380" y1="238" x2="380" y2="285" stroke="#ca5010" stroke-width="2" stroke-dasharray="4 3"/>
+          </g>
+        </svg>
+        <figcaption>图 1 · Hub-Spoke 拓扑（网段为示例值，落地需替换）</figcaption>
+      </figure>
+
+      <h2 id="cidr">网段规划</h2>
+      <p>网段申请通常需要与企业网络治理团队协调，覆盖各出海国家（如 UAE / 新加坡 / 欧洲 / 日本 / 美国 / 韩国 / 澳洲 / 香港 等）。建议<strong>每个部门一个 /16</strong>，Hub 单独一个 /16，并为未来业务（如仿真）预留段。示例：</p>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>网段</th><th>用途</th></tr></thead>
+        <tbody>
+          <tr><td>10.115.0.0/16</td><td>core（Hub VNet）</td></tr>
+          <tr><td>10.116.0.0/16</td><td>tsp（车联网）</td></tr>
+          <tr><td>10.117.0.0/16</td><td>cockpit（座舱 / 脱困）</td></tr>
+          <tr><td>10.118.0.0/16</td><td>map（地图 / 调度）</td></tr>
+          <tr><td>10.119.0.0/16</td><td>ad（自驾 / 感知）</td></tr>
+          <tr><td>10.120.0.0/16</td><td>预留（如 simulation）</td></tr>
+        </tbody>
+      </table>
+      </div>
+
+      <h2 id="subnet">子网方案</h2>
+      <p>在每个 /16 内，按"安全组绑定到子网"的思路，把不同中间件切分到独立子网，便于 NSG 精细化管控。以一个 <code>10.x.0.0/16</code> 为例（落地时换成对应部门段）：</p>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>子网</th><th>建议大小</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>Pod</td><td>/18（如 10.x.0.0/18）</td><td>AKS Pod 地址，需求量大</td></tr>
+          <tr><td>Node</td><td>/22（如 10.x.64.0/22）</td><td>AKS Node 地址</td></tr>
+          <tr><td>application gateway</td><td>/23</td><td>独立子网（App Gateway 要求专用子网）</td></tr>
+          <tr><td>redis</td><td>/23</td><td>托管 Redis 经 Private Endpoint 接入</td></tr>
+          <tr><td>mysql</td><td>/23</td><td>托管 MySQL 经 Private Endpoint 接入</td></tr>
+          <tr><td>es</td><td>/23</td><td>Elasticsearch</td></tr>
+          <tr><td>app</td><td>/23</td><td>应用层</td></tr>
+          <tr><td>bigdata</td><td>/23</td><td>大数据组件</td></tr>
+          <tr><td>GatewaySubnet</td><td>≥ /26</td><td>ER Gateway 专用，名称固定为 GatewaySubnet</td></tr>
+          <tr><td>private dns / resolver</td><td>按需</td><td>DNS Server / Private Endpoint 网卡</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <div class="callout tip">
+        <span class="t">子网规划要点</span>
+        <ul style="margin:6px 0">
+          <li>每个子网<strong>可用 IP = 子网总 IP − 5</strong>（Azure 保留 5 个）。</li>
+          <li>MySQL / Redis 等托管服务通常通过 <strong>Private Endpoint</strong> 创建网卡并加入对应 /23 子网。</li>
+          <li>App Gateway、GatewaySubnet 必须是独立子网。</li>
+        </ul>
+      </div>
+
+      <h2 id="expressroute">ExpressRoute 配置</h2>
+      <p>跨境业务通过 ExpressRoute 专线连接。ER 有两类 Peering，用途不同，且每个 Peering 都是<strong>冗余成对的 BGP session（primary / secondary）</strong>。</p>
+
+      <h3 id="er-microsoft">Microsoft Peering（连接 Azure 公网 / PaaS API）</h3>
+      <ul>
+        <li>必须使用<strong>你拥有的公网 IPv4</strong> 建立 BGP session，微软会通过 RIR / IRR 校验归属。</li>
+        <li>IPv4 需求：一个 <code>/29</code> 或两段 <code>/30</code>（primary / secondary）。用 /29 时会被拆成两段 /30；你方路由器用 /30 第一个可用地址，微软用第二个。</li>
+        <li>强烈建议<strong>不要把同一段公网路由同时向 Internet 和 ExpressRoute 宣告</strong>；用于 NAT 的公网段尽量不在公网宣告（或保证 ER 宣告更具体），以降低非对称 / 错配风险。</li>
+      </ul>
+
+      <h3 id="er-private">Private Peering（连接 VNet）</h3>
+      <ul>
+        <li>Private peering 的 <code>/30</code>（或 /29）可用私网或公网，但<strong>用于配置路由的地址段不能与 Azure VNet 的地址空间重叠</strong>。</li>
+        <li>最安全的做法：从客户"专用于 ER 的公网 /29"里切两段 /30 专用，天然不与 <code>10.x.0.0/16</code> 冲突，同时避免与企业已有公网 BGP / ISP 出口策略冲突。</li>
+        <li>实际配置示例：私网 P2P 地址 <code>10.114.252.0/30</code>，允许只配主线路（备线可占位、不强制校验）。</li>
+      </ul>
+      <div class="callout danger">
+        <span class="t">务必预留 ER 专线 IP 网段 /30</span>
+        ExpressRoute 的 <code>/30</code> 用于 BGP Peering 的点到点地址（CE ↔ MSEE），属于电路 peering 配置，<strong>独立分配、不占用 VNet 地址空间</strong>。规划期就要把它作为"专线 / BGP P2P 地址段"预留，<strong>不要在 Azure 里真的创建一个 /30 子网去挂资源</strong>。
+      </div>
+
+      <h2 id="reserve">地址预留与扩容</h2>
+      <p>为后续扩容预留空间，建议记录"已占用 / 剩余可用"区间。以某 /16 为例：</p>
+      <div class="kv">
+        <div class="row"><div class="k">已占用</div><div><code>10.x.0.0</code> ~ <code>10.x.80.63</code></div></div>
+        <div class="row"><div class="k">剩余可用</div><div><code>10.x.80.64</code> ~ <code>10.x.255.255</code></div></div>
+        <div class="row"><div class="k">扩容方式</div><div>从剩余空间按 /23、/22、/21 逐级切分，避免与已分配子网重叠</div></div>
+      </div>
+      <div class="callout info">
+        <span class="t">下一步</span>
+        网络拓扑与 Peering 就绪后，前往 <a href="./04-dns-design.html">第 04 章</a> 配置 Private DNS Zone 集中共享与 unbound 转发，实现跨 Spoke / 跨订阅 / 跨区域的统一名称解析。
+      </div>
+
+    </article>
+  </div>
+
+  <div class="pager">
+    <a href="./02-subscriptions-identity.html"><div class="dir">← 上一页</div><div class="ttl">02 订阅与身份</div></a>
+    <a class="next" href="./04-dns-design.html"><div class="dir">下一页 →</div><div class="ttl">04 DNS 设计</div></a>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="inner">
+    <div class="disclaimer"><strong>免责声明：</strong>本文档为通用实施模板，内容基于真实项目经验做匿名化重述。示例的订阅、网段、机型、人员均为占位，需结合实际环境验证；Azure 能力、配额与计费以官方文档与商务约定为准。</div>
+    <div>© 海外 Azure 云项目实施指南 · 架构师实践沉淀 · 仅供实施参考</div>
+  </div>
+</footer>
+
+</body>
+</html>

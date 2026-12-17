@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>07 · 云安全 — 海外 Azure 实施指南</title>
+<meta name="description" content="最小权限原则、内置角色风险分级、管理组统一治理、Group-based RBAC、PIM 与条件访问，以及共用账号 / 全员 Owner 的反面案例与改进方案。">
+<link rel="stylesheet" href="./assets/style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <div class="bar">
+    <a class="brand" href="./index.html">
+      <svg class="logo" viewBox="0 0 23 23" aria-hidden="true"><rect x="1" y="1" width="10" height="10" fill="#f25022"/><rect x="12" y="1" width="10" height="10" fill="#7fba00"/><rect x="1" y="12" width="10" height="10" fill="#00a4ef"/><rect x="12" y="12" width="10" height="10" fill="#ffb900"/></svg>
+      海外 Azure 实施指南 <small>Azure Landing Guide</small>
+    </a>
+    <nav class="top-nav">
+      <a href="./01-planning-governance.html">规划治理</a>
+      <a href="./02-subscriptions-identity.html">订阅身份</a>
+      <a href="./03-network-architecture.html">网络</a>
+      <a href="./04-dns-design.html">DNS</a>
+      <a href="./05-resources-capacity.html">资源容量</a>
+      <a href="./06-storage.html">存储</a>
+      <a href="./07-cloud-security.html" class="active">安全</a>
+      <a href="./08-deployment-iac.html">部署</a>
+      <a href="./09-operations.html">运维</a>
+    </nav>
+  </div>
+</header>
+
+<div class="breadcrumb"><a href="./index.html">首页</a><span>›</span>07 云安全</div>
+
+<main>
+  <div class="page">
+    <aside class="toc">
+      <strong>本页目录</strong>
+      <a href="#baseline">安全基线</a>
+      <a href="#least">最小权限原则</a>
+      <a href="#roles">内置角色与风险</a>
+      <a href="#mg">管理组统一治理</a>
+      <a href="#group-rbac">Group-based RBAC</a>
+      <a href="#antipattern">反面案例</a>
+      <a href="#improve">改进方案</a>
+    </aside>
+
+    <article class="content">
+      <h1>07 · 云安全</h1>
+      <p class="lead">安全不是某个阶段，而是贯穿全程的横切要求。本章聚焦"<strong>平台如何被长期保护与治理</strong>"：最小权限落地、角色风险分级、管理组治理、PIM 与条件访问。身份类型与 RBAC 机制见 <a href="./02-subscriptions-identity.html">第 02 章</a>。</p>
+
+      <h2 id="baseline">安全基线</h2>
+      <div class="callout danger">
+        <span class="t">不可妥协的底线</span>
+        启用 <strong>Entra ID</strong> 统一身份 · 强制 <strong>MFA</strong> · <strong>权限到人，杜绝共用账号</strong> · 合理配置 RBAC · 高权限账号启用 <strong>PIM</strong>。
+      </div>
+
+      <h2 id="least">最小权限原则</h2>
+      <p><strong>核心思想：只授予完成工作所需的最小权限，不多给一点。</strong></p>
+      <div class="card-grid">
+        <div class="card" style="cursor:default"><div class="num">为什么</div><h3>减少攻击面</h3><p>账号被盗时攻击者能做的事更少。</p></div>
+        <div class="card" style="cursor:default"><div class="num">为什么</div><h3>降低误操作</h3><p>开发人员不会意外删除生产资源。</p></div>
+        <div class="card" style="cursor:default"><div class="num">为什么</div><h3>满足合规</h3><p>SOC 2、ISO 27001、等保都要求最小权限与可审计。</p></div>
+        <div class="card" style="cursor:default"><div class="num">为什么</div><h3>简化审计</h3><p>权限清晰，出问题快速定位。</p></div>
+      </div>
+      <h3>如何落地</h3>
+      <ol>
+        <li><strong>从 Reader 开始</strong>，按需逐步提升权限。</li>
+        <li><strong>用 PIM</strong> 实现 JIT 临时提权，而非长期持有高权限。</li>
+        <li>定期 <strong>Access Review</strong> 清理不再需要的权限。</li>
+        <li>优先用<strong>细粒度角色</strong>（如 Azure AI Developer）而非宽泛的 Contributor。</li>
+        <li><strong>Scope 尽量缩小</strong>：能分配到 RG 级别的不分配到 Subscription。</li>
+      </ol>
+
+      <h2 id="roles">内置角色与风险分级</h2>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>角色</th><th>权限范围</th><th>适用</th><th>风险</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Owner</strong></td><td>完全管理 + 可给他人分配角色</td><td>订阅 / RG 所有者，极少数人</td><td><span class="badge" style="background:#fde7e9;color:#a4262c">极高</span></td></tr>
+          <tr><td><strong>Contributor</strong></td><td>完全管理，但不能分配角色</td><td>资源管理员、DevOps</td><td><span class="badge amber">高</span></td></tr>
+          <tr><td><strong>Reader</strong></td><td>只读查看</td><td>审计、只需查看的干系人</td><td><span class="badge green">低</span></td></tr>
+          <tr><td>Azure AI Developer</td><td>AI 资源开发者权限</td><td>AI 应用开发</td><td><span class="badge amber">中</span></td></tr>
+          <tr><td>Cognitive Services OpenAI User</td><td>仅调用 OpenAI API</td><td>模型消费者</td><td><span class="badge green">低</span></td></tr>
+        </tbody>
+      </table>
+      </div>
+      <div class="callout warn">
+        <span class="t">正确的角色分配</span>
+        <ul style="margin:6px 0">
+          <li><strong>Owner</strong>：订阅负责人、安全管理员，≤ 2–3 人，必须启用 PIM。</li>
+          <li><strong>Contributor</strong>：需创建 / 管理资源的工程师，按需、限定 Scope。</li>
+          <li><strong>Reader</strong>：只需查看的人，可宽松分配。</li>
+          <li><strong>细粒度角色</strong>：特定职能优先使用（见 <a href="./02-subscriptions-identity.html#custom">自定义角色</a>）。</li>
+        </ul>
+        <strong>黄金法则：</strong>能用 Reader 解决的不给 Contributor，能用 Contributor 解决的不给 Owner。权限升级需要理由。
+      </div>
+
+      <h2 id="mg">管理组统一治理（多订阅）</h2>
+      <p>用管理组在订阅之上做统一治理，避免逐订阅重复配置：</p>
+      <figure class="diagram">
+        <svg viewBox="0 0 680 200" role="img" aria-label="管理组层级">
+          <g font-family="Segoe UI, sans-serif" font-size="12.5">
+            <rect x="250" y="14" width="180" height="32" rx="6" fill="#5c2d91"/><text x="340" y="35" fill="#fff" text-anchor="middle" font-weight="600">Root Management Group</text>
+            <rect x="40" y="78" width="180" height="30" rx="6" fill="#0078d4"/><text x="130" y="98" fill="#fff" text-anchor="middle">MG: Production</text>
+            <rect x="250" y="78" width="180" height="30" rx="6" fill="#0078d4"/><text x="340" y="98" fill="#fff" text-anchor="middle">MG: Non-Production</text>
+            <rect x="460" y="78" width="180" height="30" rx="6" fill="#0078d4"/><text x="550" y="98" fill="#fff" text-anchor="middle">MG: Sandbox</text>
+            <rect x="40" y="140" width="180" height="44" rx="6" fill="#deecf9" stroke="#0078d4"/><text x="130" y="158" fill="#004578" text-anchor="middle" font-size="11">Prod 订阅</text><text x="130" y="174" fill="#797775" text-anchor="middle" font-size="10.5">Platform / Data</text>
+            <rect x="250" y="140" width="180" height="44" rx="6" fill="#deecf9" stroke="#0078d4"/><text x="340" y="158" fill="#004578" text-anchor="middle" font-size="11">Dev / Staging 订阅</text>
+            <rect x="460" y="140" width="180" height="44" rx="6" fill="#deecf9" stroke="#0078d4"/><text x="550" y="158" fill="#004578" text-anchor="middle" font-size="11">Sandbox 订阅</text>
+            <line x1="340" y1="46" x2="130" y2="78" stroke="#9b9b9b"/><line x1="340" y1="46" x2="340" y2="78" stroke="#9b9b9b"/><line x1="340" y1="46" x2="550" y2="78" stroke="#9b9b9b"/>
+          </g>
+        </svg>
+        <figcaption>图 1 · 在管理组层级统一下发 Policy、通用角色与合规基线</figcaption>
+      </figure>
+      <p>在管理组层级统一配置：<strong>Azure Policy</strong>（强制标签、禁公网访问等）、<strong>通用角色分配</strong>（如 Security Reader 给安全团队）、<strong>合规基线</strong>。跨层级分配原则：</p>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>层级</th><th>分配什么</th><th>示例</th></tr></thead>
+        <tbody>
+          <tr><td>Management Group</td><td>全局只读、安全审计</td><td>Security Reader → 安全团队</td></tr>
+          <tr><td>Subscription</td><td>环境级管理权限</td><td>Contributor → 该环境 DevOps 组</td></tr>
+          <tr><td>Resource Group</td><td>团队 / 项目级权限</td><td>AI Developer → 项目开发组</td></tr>
+          <tr><td>Resource</td><td>最细粒度控制</td><td>OpenAI User → API 消费者</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p><strong>原则：</strong>越往下越具体，避免在高层级分配高权限角色。</p>
+
+      <h2 id="group-rbac">Group-based RBAC 设计</h2>
+      <p>把角色分配给 <strong>Group</strong> 而非个人。推荐组命名：<code>{环境}-{团队/项目}-{角色}</code>。</p>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>Group 名称</th><th>角色</th><th>Scope</th></tr></thead>
+        <tbody>
+          <tr><td><code>Prod-Platform-Admins</code></td><td>Contributor</td><td>Subscription</td></tr>
+          <tr><td><code>Prod-TeamA-Developers</code></td><td>Azure AI Developer</td><td>RG</td></tr>
+          <tr><td><code>All-Endpoint-Consumers</code></td><td>OpenAI User</td><td>具体资源</td></tr>
+          <tr><td><code>All-Security-Auditors</code></td><td>Security Reader</td><td>Management Group</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <div class="callout tip">
+        <span class="t">人员变动流程</span>
+        入职 → 加入对应 Group 自动获权；转岗 → 移出旧组 + 加入新组；离职 → 禁用 Entra ID 账号，所有权限自动失效。
+      </div>
+
+      <h2 id="antipattern">反面案例</h2>
+      <h3>反面一：多人共用账号</h3>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>问题维度</th><th>风险</th></tr></thead>
+        <tbody>
+          <tr><td>审计失效</td><td>所有操作记录为同一用户，无法追责</td></tr>
+          <tr><td>RBAC 失效</td><td>无法按人分权，所有人同权限</td></tr>
+          <tr><td>MFA 形同虚设</td><td>验证码被共享 / 绕过</td></tr>
+          <tr><td>条件访问无法精准控制</td><td>无法基于个人设备 / 位置 / 风险差异化</td></tr>
+          <tr><td>离职风险</td><td>无法单独撤权，需改密码并通知所有人，易遗漏</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <h3>反面二：所有人都给 Owner</h3>
+      <div class="callout danger">
+        <span class="t">真实教训</span>
+        某团队为"方便"全员分配订阅级 Owner，结果：实习生误删生产资源组、服务中断数小时；离职员工 Owner 权限数月无人发现；审计时无法区分谁授权了什么。
+      </div>
+
+      <h2 id="improve">改进方案</h2>
+      <ol class="steps">
+        <li><strong>每人独立 User 账号</strong>：用 <code>firstname.lastname@company.com</code> 规范，强制 MFA，配置条件访问基线。</li>
+        <li><strong>基于 Group 的 RBAC</strong>：角色分配给功能组，人员变动只调整组成员。</li>
+        <li><strong>服务场景用 Managed Identity / SP</strong>：应用访问首选 Managed Identity，杜绝个人账号作服务账号。</li>
+        <li><strong>启用 PIM</strong>：管理员日常普通权限，需要时 JIT 申请临时提权（需审批 + 理由，最长数小时，可审计）；需 Entra ID P2。</li>
+        <li><strong>启用条件访问</strong>：要求受管设备、限制登录地理位置、高风险操作额外验证。</li>
+        <li><strong>持续监控审计</strong>：Diagnostic Settings 导出 Activity Log 到 Log Analytics，定期 Access Review，监控异常登录与权限变更。</li>
+      </ol>
+
+    </article>
+  </div>
+
+  <div class="pager">
+    <a href="./06-storage.html"><div class="dir">← 上一页</div><div class="ttl">06 存储设计</div></a>
+    <a class="next" href="./08-deployment-iac.html"><div class="dir">下一页 →</div><div class="ttl">08 部署执行与 IaC</div></a>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="inner">
+    <div class="disclaimer"><strong>免责声明：</strong>本文档为通用实施模板，内容基于真实项目经验做匿名化重述。示例的订阅、网段、机型、人员均为占位，需结合实际环境验证；Azure 能力、配额与计费以官方文档与商务约定为准。</div>
+    <div>© 海外 Azure 云项目实施指南 · 架构师实践沉淀 · 仅供实施参考</div>
+  </div>
+</footer>
+
+</body>
+</html>

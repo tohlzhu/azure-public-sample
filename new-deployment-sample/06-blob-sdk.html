@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Blob SDK 接入 — 海外 Azure 实施指南</title>
+<meta name="description" content="Azure Blob SDK 接入：Service Principal / DefaultAzureCredential 认证，Java / Python / Go 上传下载、分块上传、SAS 令牌与 Content-Type。">
+<link rel="stylesheet" href="./assets/style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <div class="bar">
+    <a class="brand" href="./index.html">
+      <svg class="logo" viewBox="0 0 23 23" aria-hidden="true"><rect x="1" y="1" width="10" height="10" fill="#f25022"/><rect x="12" y="1" width="10" height="10" fill="#7fba00"/><rect x="1" y="12" width="10" height="10" fill="#00a4ef"/><rect x="12" y="12" width="10" height="10" fill="#ffb900"/></svg>
+      海外 Azure 实施指南 <small>Azure Landing Guide</small>
+    </a>
+    <nav class="top-nav">
+      <a href="./01-planning-governance.html">规划治理</a>
+      <a href="./02-subscriptions-identity.html">订阅身份</a>
+      <a href="./03-network-architecture.html">网络</a>
+      <a href="./04-dns-design.html">DNS</a>
+      <a href="./05-resources-capacity.html">资源容量</a>
+      <a href="./06-storage.html" class="active">存储</a>
+      <a href="./07-cloud-security.html">安全</a>
+      <a href="./08-deployment-iac.html">部署</a>
+      <a href="./09-operations.html">运维</a>
+    </nav>
+  </div>
+</header>
+
+<div class="breadcrumb"><a href="./index.html">首页</a><span>›</span><a href="./06-storage.html">06 存储设计</a><span>›</span>Blob SDK 接入</div>
+
+<main>
+  <div class="page">
+    <aside class="toc">
+      <strong>本页目录</strong>
+      <a href="#auth">认证方式</a>
+      <a href="#java">Java SDK</a>
+      <a href="#java-stream" class="sub">流式上传</a>
+      <a href="#java-block" class="sub">分块上传</a>
+      <a href="#java-sas" class="sub">SAS 下载</a>
+      <a href="#java-ct" class="sub">Content-Type</a>
+      <a href="#python">Python SDK</a>
+      <a href="#go">Go SDK</a>
+    </aside>
+
+    <article class="content">
+      <h1>Blob SDK 接入</h1>
+      <p class="lead">应用通过 SDK 读写 Blob。<strong>认证优先级</strong>：Azure 资源内部用 Managed Identity；外部 / CI 用 Service Principal。本页代码中的存储账户、容器、凭据均为占位，落地需替换。</p>
+      <p><a href="./06-storage.html">← 返回 06 存储设计</a></p>
+
+      <h2 id="auth">认证方式</h2>
+      <ul>
+        <li><strong>DefaultAzureCredential</strong>：自动按序尝试环境变量、Managed Identity、Azure CLI 登录等，最通用，推荐。</li>
+        <li><strong>Service Principal（ClientSecretCredential）</strong>：显式传入 <code>tenantId / clientId / clientSecret</code>，适合外部应用与 CI/CD。</li>
+        <li>环境变量约定：<code>AZURE_TENANT_ID</code>、<code>AZURE_CLIENT_ID</code>、<code>AZURE_CLIENT_SECRET</code>。</li>
+      </ul>
+      <div class="callout warn"><span class="t">凭据安全</span>切勿把 <code>clientSecret</code> 硬编码或提交到代码库；用 Key Vault / 环境变量注入，并定期轮换（见 <a href="./07-cloud-security.html">第 07 章</a>）。</div>
+
+      <h2 id="java">Java SDK</h2>
+      <h3>添加依赖</h3>
+      <span class="code-label">Maven</span>
+<pre><code>&lt;dependency&gt;
+  &lt;groupId&gt;com.azure&lt;/groupId&gt;
+  &lt;artifactId&gt;azure-identity&lt;/artifactId&gt;
+&lt;/dependency&gt;
+&lt;dependency&gt;
+  &lt;groupId&gt;com.azure&lt;/groupId&gt;
+  &lt;artifactId&gt;azure-storage-blob&lt;/artifactId&gt;
+&lt;/dependency&gt;</code></pre>
+      <h3>Service Principal 认证 + 构建客户端</h3>
+<pre><code>ClientSecretCredential clientSecretCredential = new ClientSecretCredentialBuilder()
+        .clientId("&lt;client-id&gt;")
+        .clientSecret("&lt;client-secret&gt;")
+        .tenantId("&lt;tenant-id&gt;")
+        .build();
+
+String accountName = "&lt;storage-account-name&gt;";
+String endpoint = String.format("https://%s.blob.core.windows.net", accountName);
+BlobServiceClient blobServiceClient = new BlobServiceClientBuilder()
+        .credential(clientSecretCredential)
+        .endpoint(endpoint)
+        .buildClient();</code></pre>
+
+      <h3 id="java-stream">流式上传</h3>
+<pre><code>BlobClient blobClient = blobServiceClient.getBlobContainerClient(container)
+        .getBlobClient(fileName);
+InputStream dataStream = file.getInputStream();
+blobClient.upload(dataStream, file.getSize(), true); // true = 同名强制覆盖
+logger.info("Blob url: {}", blobClient.getBlobUrl());</code></pre>
+
+      <h3 id="java-block">分块上传</h3>
+<pre><code>BlockBlobClient blockBlobClient = blobServiceClient
+        .getBlobContainerClient(container).getBlobClient(fileName).getBlockBlobClient();
+
+InputStream fileStream = file.getInputStream();
+List&lt;String&gt; blockIDArrayList = new ArrayList&lt;&gt;();
+byte[] buffer = new byte[blockSize];
+int bytesRead;
+while ((bytesRead = fileStream.read(buffer, 0, blockSize)) != -1) {
+    try (ByteArrayInputStream stream = new ByteArrayInputStream(buffer)) {
+        String blockID = Base64.getEncoder().encodeToString(
+                UUID.randomUUID().toString().getBytes(StandardCharsets.UTF_8));
+        blockIDArrayList.add(blockID);
+        blockBlobClient.stageBlock(blockID, stream, buffer.length);
+    }
+}
+blockBlobClient.commitBlockList(blockIDArrayList);
+fileStream.close();</code></pre>
+      <div class="callout tip"><span class="t">注意</span>分块上传须用 <code>ByteArrayInputStream</code>，不能用 <code>FileInputStream</code>（不支持 mark &amp; reset）。</div>
+
+      <h3 id="java-sas">通过 SAS 令牌下载</h3>
+<pre><code>// 创建有效期 1 天、只读的 User Delegation SAS
+OffsetDateTime expiryTime = OffsetDateTime.now().plusDays(1);
+BlobSasPermission perm = new BlobSasPermission().setReadPermission(true);
+BlobServiceSasSignatureValues values =
+        new BlobServiceSasSignatureValues(expiryTime, perm)
+        .setStartTime(OffsetDateTime.now().minusMinutes(5));
+UserDelegationKey key = blobServiceClient.getUserDelegationKey(
+        OffsetDateTime.now().minusMinutes(5), OffsetDateTime.now().plusDays(1));
+String sasToken = blobContainerClient.generateUserDelegationSas(values, key);
+String url = blobContainerClient.getBlobClient("test.txt").getBlobUrl() + "?" + sasToken;</code></pre>
+
+      <h3 id="java-ct">上传时设置 Content-Type</h3>
+<pre><code>blobClient.upload(dataStream, file.getSize(), true);
+blobClient.setHttpHeaders(new BlobHttpHeaders().setContentType("image/jpeg"));
+// 设置后图片可直接在浏览器中打开</code></pre>
+
+      <h2 id="python">Python SDK</h2>
+      <p>要求 Python ≥ 3.8；主要依赖 <code>azure-identity</code> 与 <code>azure-storage-blob</code>（注意使用满足要求的最低版本）。</p>
+      <span class="code-label">安装</span>
+<pre><code>pip install azure-identity azure-storage-blob</code></pre>
+      <span class="code-label">示例</span>
+<pre><code>from azure.identity import DefaultAzureCredential
+from azure.storage.blob import BlobServiceClient
+
+account = "&lt;storage-account-name&gt;"
+credential = DefaultAzureCredential()
+service = BlobServiceClient(
+    account_url=f"https://{account}.blob.core.windows.net",
+    credential=credential,
+)
+
+container = service.get_container_client("&lt;container&gt;")
+with open("local.bin", "rb") as data:
+    container.upload_blob(name="remote.bin", data=data, overwrite=True)</code></pre>
+
+      <h2 id="go">Go SDK</h2>
+      <span class="code-label">安装</span>
+<pre><code>go get -u github.com/Azure/azure-sdk-for-go/sdk/storage/azblob
+go get -u github.com/Azure/azure-sdk-for-go/sdk/azidentity</code></pre>
+      <p><code>DefaultAzureCredential</code> 会自动选择 Azure CLI 登录、环境变量（<code>AZURE_TENANT_ID</code> / <code>AZURE_CLIENT_ID</code> / <code>AZURE_CLIENT_SECRET</code>）或 Managed Identity 等方式。</p>
+      <span class="code-label">示例</span>
+<pre><code>cred, err := azidentity.NewDefaultAzureCredential(nil)
+if err != nil { log.Fatal(err) }
+
+serviceURL := "https://&lt;storage-account-name&gt;.blob.core.windows.net/"
+client, err := azblob.NewClient(serviceURL, cred, nil)
+if err != nil { log.Fatal(err) }
+
+_, err = client.UploadFile(context.TODO(), "&lt;container&gt;", "remote.bin", file, nil)</code></pre>
+
+      <p style="margin-top:28px"><a href="./06-storage.html">← 返回 06 存储设计</a></p>
+    </article>
+  </div>
+
+  <div class="pager">
+    <a href="./06-storage.html"><div class="dir">← 返回</div><div class="ttl">06 存储设计</div></a>
+    <a class="next" href="./07-cloud-security.html"><div class="dir">下一页 →</div><div class="ttl">07 云安全</div></a>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="inner">
+    <div class="disclaimer"><strong>免责声明：</strong>本文档为通用实施模板，内容基于真实项目经验做匿名化重述。示例的订阅、租户、凭据、存储账户均为占位，需结合实际环境验证；Azure 能力以官方文档为准。</div>
+    <div>© 海外 Azure 云项目实施指南 · 架构师实践沉淀 · 仅供实施参考</div>
+  </div>
+</footer>
+
+</body>
+</html>

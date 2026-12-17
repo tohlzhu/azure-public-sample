@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>09 · 运维与故障排查 — 海外 Azure 实施指南</title>
+<meta name="description" content="VM 关机计费陷阱、磁盘挂载要求、Bastion 接入、Portal 访问加速、AKS 子网、AutoMQ 私有 DNS 处理、多可用区分布等海外 Azure 运维实战。">
+<link rel="stylesheet" href="./assets/style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <div class="bar">
+    <a class="brand" href="./index.html">
+      <svg class="logo" viewBox="0 0 23 23" aria-hidden="true"><rect x="1" y="1" width="10" height="10" fill="#f25022"/><rect x="12" y="1" width="10" height="10" fill="#7fba00"/><rect x="1" y="12" width="10" height="10" fill="#00a4ef"/><rect x="12" y="12" width="10" height="10" fill="#ffb900"/></svg>
+      海外 Azure 实施指南 <small>Azure Landing Guide</small>
+    </a>
+    <nav class="top-nav">
+      <a href="./01-planning-governance.html">规划治理</a>
+      <a href="./02-subscriptions-identity.html">订阅身份</a>
+      <a href="./03-network-architecture.html">网络</a>
+      <a href="./04-dns-design.html">DNS</a>
+      <a href="./05-resources-capacity.html">资源容量</a>
+      <a href="./06-storage.html">存储</a>
+      <a href="./07-cloud-security.html">安全</a>
+      <a href="./08-deployment-iac.html">部署</a>
+      <a href="./09-operations.html" class="active">运维</a>
+    </nav>
+  </div>
+</header>
+
+<div class="breadcrumb"><a href="./index.html">首页</a><span>›</span>09 运维与故障排查</div>
+
+<main>
+  <div class="page">
+    <aside class="toc">
+      <strong>本页目录</strong>
+      <a href="#shutdown">关机即计费陷阱</a>
+      <a href="#disk">磁盘挂载要求</a>
+      <a href="#vmtype">VM 选型与切换</a>
+      <a href="#vm-az">查询多可用区支持</a>
+      <a href="#vmss">同区多 AZ 分布</a>
+      <a href="#bastion">Bastion 安全接入</a>
+      <a href="#portal">Portal 访问加速</a>
+      <a href="#aks">AKS 子网分离</a>
+      <a href="#automq">AutoMQ 私有 DNS</a>
+      <a href="#os">操作系统说明</a>
+      <a href="#deep">深度故障排查 →</a>
+    </aside>
+
+    <article class="content">
+      <h1>09 · 运维与故障排查</h1>
+      <p class="lead">本章沉淀海外 Azure 长期运维中踩过的坑与解决方案——从最容易被忽视的"关机仍计费"，到磁盘、网络接入、AKS、消息中间件的实战经验。更深入的虚拟机故障排查（紧急模式恢复、LVM 克隆、内存监控等）见<a href="./09-vm-troubleshooting.html">虚拟机深度故障排查</a>子页。</p>
+
+      <h2 id="shutdown">关机即计费陷阱（非常重要）</h2>
+      <div class="callout danger">
+        <span class="t">最容易踩的坑</span>
+        在 Linux 内执行 <code>shutdown</code> / <code>poweroff</code>（状态为 <strong>Stopped</strong>）<strong>仍会继续收取虚拟机计算费用</strong>！只有通过 Azure Portal / CLI 释放到 <strong>Stopped (deallocated)</strong> 状态才会停止计算计费。
+      </div>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>操作方式</th><th>VM 状态</th><th>计算计费</th></tr></thead>
+        <tbody>
+          <tr><td>Linux 内 <code>shutdown</code></td><td>Stopped</td><td><span class="badge" style="background:#fde7e9;color:#a4262c">继续收费</span></td></tr>
+          <tr><td>Portal「停止」/ <code>az vm deallocate</code></td><td>Stopped (deallocated)</td><td><span class="badge green">停止计算费用</span></td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p>停止计算费用后，磁盘与公网 IP 等资源仍按各自计费。正确的释放命令：</p>
+      <pre><code>az vm deallocate --resource-group &lt;RG&gt; --name &lt;VM&gt;</code></pre>
+
+      <h2 id="disk">磁盘挂载要求</h2>
+      <div class="callout warn">
+        <span class="t">必须用 UUID + nofail 挂载</span>
+        Azure VM 的 OS 盘可能是 <code>/dev/sda</code> 也可能是 <code>/dev/sdb</code>，启动时设备名顺序<strong>不固定</strong>。数据盘<strong>务必用 UUID 挂载</strong>，且 <code>fstab</code> 加 <code>nofail</code>，否则一旦某块盘挂载失败，系统会进入<strong>紧急模式（emergency mode）</strong>无法 SSH。
+      </div>
+      <pre><code># 正确的 /etc/fstab 写法
+UUID=4329a75b-ac40-4145-b0d5-1007e298b7ef  /datadisk  xfs  defaults,nofail  0 0</code></pre>
+      <h3>挂载与扩容示例</h3>
+      <pre><code>sudo su -
+fdisk -l
+mkfs.xfs /dev/sdb            # 格式化（注意确认设备名）
+blkid                        # 取 UUID
+mkdir /datadisk
+# 编辑 /etc/fstab 写入 UUID 行（带 nofail）
+mount -a &amp;&amp; df -h
+
+# 在线扩容（以 sdb 为例）
+echo 1 | sudo tee /sys/class/block/sdb/device/rescan
+xfs_growfs /datadisk         # ext4 用 resize2fs</code></pre>
+      <div class="callout info">
+        <span class="t">关键限制</span>
+        <ul style="margin:6px 0">
+          <li><strong>Premium SSD v2 不能做系统盘</strong>，只能作数据盘；需手动分区、格式化并写入 fstab。</li>
+          <li><strong>临时盘（Temp Disk）数据会丢</strong>：重置大小或故障漂移时临时盘数据不保留，切勿存放持久化数据。Linux 临时盘通常挂在 <code>/mnt</code> 或 <code>/mnt/resource</code>。</li>
+          <li>可挂载数据盘数量约为 <strong>vCPU 核数的 2 倍</strong>（如 D2ls_v5 = 2 核，最多 4 块数据盘）。</li>
+          <li>文件系统推荐：数据盘用 <strong>XFS</strong>（吞吐与并发更优，在 Premium/Ultra/NVMe 上收益明显）。</li>
+        </ul>
+      </div>
+
+      <h2 id="vmtype">VM 选型与切换</h2>
+      <p>推荐三个系列（均不带本地临时盘，支持系列内规格平滑切换）：</p>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>系列</th><th>CPU : RAM</th><th>适用</th></tr></thead>
+        <tbody>
+          <tr><td>DLSv5</td><td>1 : 2</td><td>计算密集、内存需求低</td></tr>
+          <tr><td>DSv5</td><td>1 : 4</td><td>通用均衡（首选）</td></tr>
+          <tr><td>ESv5</td><td>1 : 8</td><td>内存密集（数据库、缓存）</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <div class="callout warn">
+        <span class="t">不可逆限制</span>
+        若 VM 当前规格<strong>带临时盘</strong>，无法通过 resize 改成<strong>不带临时盘</strong>的规格。选型时尽早确定。
+      </div>
+
+      <h2 id="vm-az">查询特定 VM 是否支持多可用区</h2>
+      <p>不同时期、不同区域的资源供应不同——新开订阅在某区域可能<strong>不允许在某可用区</strong>创建特定规格（如新加坡某区 Dsv5/Dsv6 不支持 AZ1）。</p>
+      <p><strong>排查方法：</strong></p>
+      <ol>
+        <li>用 CLI 查询某规格在目标区域支持哪些可用区。</li>
+        <li>若 v5 不可用，可尝试替代代际（如 v4 支持 3 AZ）。</li>
+        <li>仍不满足则提 Support Case 申请后台开通。新开区域务必提前检查。</li>
+      </ol>
+      <pre><code>az account set --subscription &lt;subscription-id&gt;
+az vm list-skus --location southeastasia --size standard_d4s_v4 --zone --all --output table</code></pre>
+
+      <h2 id="vmss">同一可用区内多物理机分布</h2>
+      <p>希望部署在同一可用区（如 AZ1）的多台 VM 落在<strong>不同物理机</strong>以保障高可用时，使用<strong>虚拟机规模集（VMSS, Flexible 模式）</strong>：</p>
+      <pre><code>az account set --subscription &lt;subscription-id&gt;
+az vmss create -n bigdata-vmss-prod -g &lt;RG&gt; --location &lt;region&gt; \
+  --orchestration-mode flexible --platform-fault-domain-count 1 \
+  -z 1 2 3 --single-placement-group false</code></pre>
+      <p>已有 VM 可在 Portal 的 <strong>Scaling</strong> 处挂载到现有规模集；重分布时需对 VM 执行<strong>关机 + 开机</strong>。</p>
+
+      <h2 id="bastion">Bastion 安全接入</h2>
+      <div class="callout info">
+        <span class="t">选型要点</span>
+        选 <strong>Premium</strong> 版（最小 2 unit，每 unit 支持 20 连接）。<strong>仅 Premium 支持内网 IP 访问</strong>；Standard 只能走公网 IP（无法走跨境专线）。登录需 Entra ID 用户身份。
+      </div>
+      <p><strong>Native Client（全私网，推荐）</strong>——通过 CLI 建立 RDP/SSH 隧道：</p>
+      <pre><code>az network bastion tunnel \
+  --name &lt;BastionName&gt; --resource-group &lt;RG&gt; \
+  --target-ip-address &lt;VM_Private_IP&gt; \
+  --resource-port 22 --port 2222</code></pre>
+      <p>另也可用 Portal 方式：打开 Bastion 实例 → Connect → 输入目标 VM 私网 IP。自建可选 JumpServer 等开源 PAM 方案。</p>
+
+      <h2 id="portal">优化 Azure Portal 访问速度</h2>
+      <p>若办公网有 HTTP/HTTPS 代理，对 Azure Portal 相关域名做<strong>直连（不走代理）</strong>，避免 TLS 解密 / 内容扫描导致卡顿。在防火墙 / 代理白名单中加入 Portal、登录、管理 API 等域名。</p>
+      <div class="callout tip">
+        <span class="t">权威清单</span>
+        完整域名安全列表请以官方文档为准：<a href="https://learn.microsoft.com/zh-cn/azure/azure-portal/azure-portal-safelist-urls" target="_blank" rel="noopener">允许 Azure 门户 URL</a>。核心域包括 <code>*.portal.azure.com</code>、<code>management.azure.com</code>、<code>login.microsoftonline.com</code>、<code>*.aadcdn.msftauth.net</code>、<code>graph.microsoft.com</code> 等。
+      </div>
+
+      <h2 id="aks">AKS 节点 / Pod 子网分离</h2>
+      <p>Portal 无法创建 node 与 pod <strong>分属不同子网</strong>的 AKS 集群，需用 Azure CLI。前置条件：预创建 Managed Identity（对订阅有 Contributor 权限）、预创建并链接 Private DNS Zone（<code>privatelink.&lt;region&gt;.azmk8s.io</code>）。</p>
+      <pre><code>az aks create --name &lt;cluster&gt; --resource-group &lt;RG&gt; --location &lt;region&gt; \
+  --network-plugin azure --zone 1 2 3 \
+  --vnet-subnet-id .../subnets/aksnode-subnet \
+  --pod-subnet-id  .../subnets/akspod-subnet \
+  --enable-managed-identity --enable-private-cluster \
+  --private-dns-zone .../privateDnsZones/privatelink.&lt;region&gt;.azmk8s.io \
+  --assign-identity .../userAssignedIdentities/aks-mi</code></pre>
+      <p>登录节点排障可用 <code>kubectl debug</code> 进节点，或用同网段 VM 经 SSH 登入。</p>
+
+      <h2 id="automq">AutoMQ 私有 DNS 处理</h2>
+      <div class="callout warn">
+        <span class="t">架构冲突点</span>
+        AutoMQ 每创建一个实例会在<strong>本 VNet</strong> 内创建一个 Private DNS Zone，并在拉起实例时自动写入一条 A 记录。但本方案所有 Spoke 统一使用 <strong>Hub VNet 的 Private DNS Zone</strong>（见 <a href="./04-dns-design.html">第 04 章</a>），因此每次新拉实例后，需<strong>手动把这条 A 记录补写到 Hub VNet 的 DNS Zone</strong>。建议将此步骤纳入实例创建的标准作业流程（SOP），避免遗漏导致解析失败。
+      </div>
+
+      <h2 id="os">操作系统说明</h2>
+      <h3>RHEL 收费与 Hybrid Benefit</h3>
+      <p>RHEL 镜像按使用收费。若已自有 RHEL 授权，可用 <strong>Azure Hybrid Benefit (AHB)</strong> 以 BYOS 方式启动，降低 OS 费用。如无强约束，建议用 <strong>Ubuntu / Rocky</strong> 等镜像进一步降本。</p>
+      <h3>Rocky Linux 接受协议</h3>
+      <p>新开订阅首次使用 Rocky 镜像前需<strong>接受一次许可协议</strong>（每订阅仅需一次），建议固化为内部 KB：</p>
+      <pre><code>az vm image accept-terms --urn "resf:rockylinux-x86_64:9-base:latest"</code></pre>
+      <p>可写脚本遍历所有订阅批量执行（<code>az account list</code> → 逐订阅 <code>accept-terms</code>）。</p>
+
+      <div class="callout tip" id="deep">
+        <span class="t">继续深入</span>
+        虚拟机紧急模式恢复、LVM 跨数据中心克隆问题、磁盘突发性能、ATOP 内存/OOM 排查、重启原因查询等深度内容，见
+        <a href="./09-vm-troubleshooting.html"><strong>虚拟机深度故障排查 →</strong></a>
+      </div>
+
+    </article>
+  </div>
+
+  <div class="pager">
+    <a href="./08-deployment-iac.html"><div class="dir">← 上一页</div><div class="ttl">08 部署执行与 IaC</div></a>
+    <a class="next" href="./09-vm-troubleshooting.html"><div class="dir">下一页 →</div><div class="ttl">虚拟机深度故障排查</div></a>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="inner">
+    <div class="disclaimer"><strong>免责声明：</strong>本文档为通用实施模板，内容基于真实项目经验做匿名化重述。示例的订阅、网段、机型、人员均为占位，需结合实际环境验证；Azure 能力、配额与计费以官方文档与商务约定为准。</div>
+    <div>© 海外 Azure 云项目实施指南 · 架构师实践沉淀 · 仅供实施参考</div>
+  </div>
+</footer>
+
+</body>
+</html>

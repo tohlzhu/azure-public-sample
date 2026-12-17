@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>01 · 项目规划与组织 — 海外 Azure 实施指南</title>
+<meta name="description" content="区域选择、业务负载分解、团队角色矩阵、分阶段路线图与上线前 Azure 赋能就绪。">
+<link rel="stylesheet" href="./assets/style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <div class="bar">
+    <a class="brand" href="./index.html">
+      <svg class="logo" viewBox="0 0 23 23" aria-hidden="true"><rect x="1" y="1" width="10" height="10" fill="#f25022"/><rect x="12" y="1" width="10" height="10" fill="#7fba00"/><rect x="1" y="12" width="10" height="10" fill="#00a4ef"/><rect x="12" y="12" width="10" height="10" fill="#ffb900"/></svg>
+      海外 Azure 实施指南 <small>Azure Landing Guide</small>
+    </a>
+    <nav class="top-nav">
+      <a href="./01-planning-governance.html" class="active">规划治理</a>
+      <a href="./02-subscriptions-identity.html">订阅身份</a>
+      <a href="./03-network-architecture.html">网络</a>
+      <a href="./04-dns-design.html">DNS</a>
+      <a href="./05-resources-capacity.html">资源容量</a>
+      <a href="./06-storage.html">存储</a>
+      <a href="./07-cloud-security.html">安全</a>
+      <a href="./08-deployment-iac.html">部署</a>
+      <a href="./09-operations.html">运维</a>
+    </nav>
+  </div>
+</header>
+
+<div class="breadcrumb"><a href="./index.html">首页</a><span>›</span>01 项目规划与组织</div>
+
+<main>
+  <div class="page">
+    <aside class="toc">
+      <strong>本页目录</strong>
+      <a href="#scope">项目背景与范围</a>
+      <a href="#workloads">业务负载分解</a>
+      <a href="#regions">区域选择</a>
+      <a href="#team">团队与角色矩阵</a>
+      <a href="#roadmap">分阶段路线图</a>
+      <a href="#readiness">Azure 赋能就绪</a>
+      <a href="#principles">架构原则</a>
+    </aside>
+
+    <article class="content">
+      <h1>01 · 项目规划与组织</h1>
+      <p class="lead">出海落地的第一步不是开资源，而是把<strong>业务负载、区域、团队职责与上线节奏</strong>对齐清楚。规划阶段的决策会沿用到订阅划分、网络网段与配额申请，返工成本最高，值得在动手前充分讨论。</p>
+
+      <h2 id="scope">项目背景与范围</h2>
+      <p>以一个典型的自动驾驶物流车（ADV）企业出海为例：客户 <code>Contoso</code> 选择基于 Azure 全球公有云，在中东、东南亚等多区域部署车联网运营与模型研发负载。整体部署由<strong>海外技术负责人</strong>统筹技术方向，<strong>海外运维负责人</strong>负责具体落地与运维管理。</p>
+      <p>项目分为两大类负载：<strong>运营（Operations）</strong>支撑在线车辆的实时业务；<strong>研发（R&amp;D）</strong>支撑自驾模型的数据与训练闭环。两类负载对实时性、数据量、中间件依赖差异很大，应在规划期就区分对待。</p>
+
+      <h2 id="workloads">业务负载分解</h2>
+      <p>建议按"业务系统 → 归属部门 → 技术负责人"的方式梳理负载清单，它将直接决定后续的<a href="./02-subscriptions-identity.html">订阅划分</a>。下表为通用化后的负载视图：</p>
+
+      <h3>运营类负载</h3>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>业务系统</th><th>功能定位</th><th>关键特性 / 依赖</th></tr></thead>
+        <tbody>
+          <tr><td>车联网 / TSP</td><td>在线车辆数据采集、任务下发，支撑业务下单与第三方系统对接</td><td>含独立大数据平台（如 StarRocks，可选商业版或自建）</td></tr>
+          <tr><td>远程驾舱 / 脱困</td><td>远程接管与脱困处置</td><td>低时延、稳定的网络回传</td></tr>
+          <tr><td>调度系统</td><td>为运营车辆实时规划任务路径</td><td>实时业务；与建图 / 地图服务强耦合，建议与研发地图负载就近部署</td></tr>
+        </tbody>
+      </table>
+      </div>
+
+      <h3>研发类负载</h3>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>业务系统</th><th>功能定位</th><th>关键特性 / 依赖</th></tr></thead>
+        <tbody>
+          <tr><td>自驾 / 高精地图</td><td>高精地图建图产线（注入、标注、制图）与自驾数据产线（注入、解压、脱敏、标注的完整训练数据生产）</td><td>服务于高精地图版本自驾方案，依赖一系列大数据中间件，常接受自建</td></tr>
+          <tr><td>感知训练</td><td>模型数据产线（不含地图）与训练产线</td><td>服务"轻图"方案；可能与研发地图负载部分重叠，需明确边界避免重复建设</td></tr>
+          <tr><td>仿真系统</td><td>仿真验证</td><td>常处于规划阶段，部署计划待定，建议预留网段与订阅但暂不开资源</td></tr>
+        </tbody>
+      </table>
+      </div>
+
+      <div class="callout tip">
+        <span class="t">规划要点</span>
+        老系统（自驾/感知）往往强依赖自建大数据组件（Hadoop / HBase / Flink / ES 等），新系统中间件依赖更多但上线时间不定。规划时<strong>为"新老并存 + 逐步替换"预留余量</strong>，订阅与网段都要留扩展空间。
+      </div>
+
+      <h2 id="regions">区域选择</h2>
+      <p>区域选择由"车辆运营所在地 + 数据合规 + 时延 + 资源/折扣可用性"共同决定。下表为通用化后的负载—区域映射示例：</p>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>负载类别</th><th>候选区域示例</th><th>选择动因</th></tr></thead>
+        <tbody>
+          <tr><td>车联网运营</td><td>UAE North、Southeast Asia、Japan East、Germany West Central</td><td>贴近车辆运营地，满足时延与合规</td></tr>
+          <tr><td>模型研发</td><td>UAE North、Southeast Asia、Japan East、Germany West Central</td><td>贴近数据源，复用 GPU/存储折扣区域</td></tr>
+          <tr><td>远程开发环境</td><td>Southeast Asia、Japan East、West US 3</td><td>研发人员就近接入</td></tr>
+          <tr><td>海外代理服务</td><td>Southeast Asia、Japan East、West US 3</td><td>统一出海网络出口</td></tr>
+          <tr><td>大模型接入</td><td>West US 3、East US 2、Sweden Central</td><td>对齐 AI / OpenAI 模型供给区域</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <div class="callout warn">
+        <span class="t">注意可用区与配额随区域而变</span>
+        新开订阅在部分区域可能默认不允许在指定可用区创建某些机型，且默认配额有限。区域确定后，<strong>尽早核对目标机型的多可用区可用性与配额</strong>（详见 <a href="./05-resources-capacity.html">资源与容量规划</a> 与 <a href="./09-operations.html#vm-az">运维章节</a>）。
+      </div>
+
+      <h2 id="team">团队与角色矩阵</h2>
+      <p>建议用<strong>角色</strong>而非个人来描述职责，便于人员变动时平滑交接，也是后续 <a href="./07-cloud-security.html">权限治理</a> 的基础。</p>
+      <h3>客户侧</h3>
+      <div class="kv">
+        <div class="row"><div class="k">海外技术负责人</div><div>统筹整体技术方向与架构决策、切换策略</div></div>
+        <div class="row"><div class="k">海外运维负责人</div><div>具体运维管理、内网域名与 DNS 云下建设、基础网络落地</div></div>
+        <div class="row"><div class="k">各业务系统技术负责人</div><div>对应订阅内资源与中间件的设计、部署与测试</div></div>
+        <div class="row"><div class="k">PMO</div><div>跨部门排期与例会（建议固定每周两次同步），跟踪提测与上线进度</div></div>
+        <div class="row"><div class="k">域名 / 公网负责人</div><div>统一采购与管理二级域名、公网域名清单</div></div>
+      </div>
+      <h3>微软及合作伙伴侧</h3>
+      <div class="kv">
+        <div class="row"><div class="k">CSAM / CSA</div><div>售后支持团队：实施支持、配置校验、容量与 DNS 等专项指导</div></div>
+        <div class="row"><div class="k">AE / ATS / SS / SE</div><div>客户经理与技术销售：折扣 SKU、Savings plan、架构与方案对接</div></div>
+        <div class="row"><div class="k">Partner（蓝云等）</div><div>本地技术支持与交付协同</div></div>
+        <div class="row"><div class="k">ISV 技术支持</div><div>如消息中间件等第三方商业组件的商务与技术支持</div></div>
+      </div>
+
+      <h2 id="roadmap">分阶段路线图</h2>
+      <p>典型落地按"基础底座 → 业务负载 → 测试 → 生产切换"推进，各部门并行但依赖基础网络先行。</p>
+      <ol class="steps">
+        <li><strong>基础底座先行</strong>：跨境专线 / ExpressRoute 到位、Hub 网络与 DNS Server 建立、Terraform demo 跑通；公共订阅（专线、堡垒机、DNS）优先。</li>
+        <li><strong>各部门基础资源 + 中间件</strong>：按订阅并行创建 VNet、子网、托管中间件，完成大数据组件部署。</li>
+        <li><strong>CI/CD 与业务代码部署</strong>：交付测试环境，验证连通性与解析。</li>
+        <li><strong>测试 → 生产</strong>：按计划交付生产；切换策略建议<strong>一次性切换</strong>前充分演练回滚。</li>
+      </ol>
+      <div class="callout info">
+        <span class="t">把会议沉淀成决策日志</span>
+        例会不要只留流水账。建议把每次同步转化为<strong>决策日志 + 风险/行动项 + 上线检查清单</strong>，详见 <a href="./08-deployment-iac.html#cadence">部署执行</a>。
+      </div>
+
+      <h2 id="readiness">Azure 赋能就绪（强烈建议前置）</h2>
+      <p>开工前完成一轮 Azure 基础赋能，能显著降低实施期的来回沟通成本。参与部署的成员需要建立对 Azure 核心概念、选型原则与架构约束的共同认知。</p>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>赋能模块</th><th>覆盖要点</th><th>对应章节</th></tr></thead>
+        <tbody>
+          <tr><td>账号与订阅模型</td><td>订阅 / 资源组 / 管理组、计费与权限隔离</td><td><a href="./02-subscriptions-identity.html">02</a></td></tr>
+          <tr><td>网络与名称解析</td><td>Hub-Spoke、Peering、ExpressRoute、Private DNS</td><td><a href="./03-network-architecture.html">03</a> · <a href="./04-dns-design.html">04</a></td></tr>
+          <tr><td>计算与存储选型</td><td>VM 系列、磁盘类型、Blob 存储、配额</td><td><a href="./05-resources-capacity.html">05</a> · <a href="./06-storage.html">06</a></td></tr>
+          <tr><td>安全与权限</td><td>Entra ID、RBAC、最小权限、MFA / PIM</td><td><a href="./07-cloud-security.html">07</a></td></tr>
+          <tr><td>部署与运维</td><td>Terraform、命名规范、计费与磁盘要点、排障</td><td><a href="./08-deployment-iac.html">08</a> · <a href="./09-operations.html">09</a></td></tr>
+        </tbody>
+      </table>
+      </div>
+      <div class="callout tip">
+        <span class="t">就绪检查清单</span>
+        成员能登录 Portal 并理解订阅边界 ✓ · 已建立 Entra ID 用户并启用 MFA ✓ · 理解 stop(deallocate) 与计费关系 ✓ · 熟悉目标机型与磁盘类型 ✓ · 完成一次 Terraform demo 部署 ✓
+      </div>
+
+      <h2 id="principles">架构原则</h2>
+      <ul>
+        <li><strong>按部门划分订阅</strong>，成本与权限天然隔离；公共能力（专线、堡垒机、DNS）放公共订阅。</li>
+        <li><strong>每订阅一个顶层资源组</strong>，无特殊情况不手动新建资源组，简化管理。</li>
+        <li><strong>托管优先</strong>：数据库等关键设施优先用托管服务，大数据接受自建或商业方案。</li>
+        <li><strong>名称解析集中化</strong>：所有 Spoke 共用 Hub 的 Private DNS Zone，避免各订阅各自为政。</li>
+        <li><strong>IaC 优先</strong>：网络与基础资源用 Terraform 管理，保证可复制、可审计。</li>
+        <li><strong>安全左移</strong>：身份、最小权限、MFA 从第一天就启用，而非上线后补。</li>
+      </ul>
+
+    </article>
+  </div>
+
+  <div class="pager">
+    <a href="./index.html"><div class="dir">← 上一页</div><div class="ttl">首页</div></a>
+    <a class="next" href="./02-subscriptions-identity.html"><div class="dir">下一页 →</div><div class="ttl">02 订阅与身份</div></a>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="inner">
+    <div class="disclaimer"><strong>免责声明：</strong>本文档为通用实施模板，内容基于真实项目经验做匿名化重述。示例的订阅、网段、机型、人员均为占位，需结合实际环境验证；Azure 能力、配额与计费以官方文档与商务约定为准。</div>
+    <div>© 海外 Azure 云项目实施指南 · 架构师实践沉淀 · 仅供实施参考</div>
+  </div>
+</footer>
+
+</body>
+</html>

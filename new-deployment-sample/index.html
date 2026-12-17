@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>海外 Azure 云项目实施指南</title>
+<meta name="description" content="基于真实汽车行业出海项目沉淀的通用 Azure 实施指南：订阅与身份、网络、DNS、资源容量、存储、安全、IaC 与运维。">
+<link rel="stylesheet" href="./assets/style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <div class="bar">
+    <a class="brand" href="./index.html">
+      <svg class="logo" viewBox="0 0 23 23" aria-hidden="true"><rect x="1" y="1" width="10" height="10" fill="#f25022"/><rect x="12" y="1" width="10" height="10" fill="#7fba00"/><rect x="1" y="12" width="10" height="10" fill="#00a4ef"/><rect x="12" y="12" width="10" height="10" fill="#ffb900"/></svg>
+      海外 Azure 实施指南 <small>Azure Landing Guide</small>
+    </a>
+    <nav class="top-nav">
+      <a href="./01-planning-governance.html">规划治理</a>
+      <a href="./02-subscriptions-identity.html">订阅身份</a>
+      <a href="./03-network-architecture.html">网络</a>
+      <a href="./04-dns-design.html">DNS</a>
+      <a href="./05-resources-capacity.html">资源容量</a>
+      <a href="./06-storage.html">存储</a>
+      <a href="./07-cloud-security.html">安全</a>
+      <a href="./08-deployment-iac.html">部署</a>
+      <a href="./09-operations.html">运维</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="container">
+    <section class="hero">
+      <h1>海外 Azure 云项目实施指南</h1>
+      <p>面向汽车 / 智能制造行业客户的全球公有云落地参考。本指南沉淀自一次真实的自动驾驶物流车（ADV）业务出海项目，覆盖从订阅规划、网络与 DNS、资源选型到部署与运维的端到端实践，可作为下一个新客户或微软内部团队的实施蓝本。</p>
+      <div class="meta">
+        <span class="pill">Hub-Spoke 网络</span>
+        <span class="pill">多订阅治理</span>
+        <span class="pill">ExpressRoute 跨境</span>
+        <span class="pill">Private DNS 共享</span>
+        <span class="pill">IaC / Terraform</span>
+        <span class="pill">UAE North · 东南亚 · 多区域</span>
+      </div>
+    </section>
+
+    <div class="callout info" style="margin-top:22px">
+      <span class="t">关于本指南</span>
+      文中所有公司、人员、订阅 ID、IP、域名均为<strong>匿名化占位</strong>（统一以虚构企业 <code>Contoso</code> 及其产品 <code>Contoso ADV</code> 指代）。所有命令与配置中的示例值（订阅、租户、网段、机型规格等）<strong>需替换为客户真实环境后再使用</strong>。
+    </div>
+
+    <h2 class="section-title">读者对象与价值</h2>
+    <div class="card-grid">
+      <div class="card" style="cursor:default">
+        <div class="num">客户实施团队</div>
+        <h3>少走弯路</h3>
+        <p>直接复用经过验证的订阅划分、网段规划、DNS 转发与中间件选型，规避计费、磁盘、配额等高频踩坑点。</p>
+      </div>
+      <div class="card" style="cursor:default">
+        <div class="num">微软 CSA / SE</div>
+        <h3>统一交付语言</h3>
+        <p>以一致的架构原则和命名规范对齐客户与合作伙伴，缩短新项目的环境初始化与赋能周期。</p>
+      </div>
+      <div class="card" style="cursor:default">
+        <div class="num">架构决策者</div>
+        <h3>看清全局</h3>
+        <p>从治理、安全、网络到运维的完整视图，配合分阶段路线图支撑上线节奏与风险评估。</p>
+      </div>
+    </div>
+
+    <h2 class="section-title">实施总览</h2>
+    <p class="section-sub">一次典型出海落地的主线：先建治理与身份底座，再铺网络与名称解析，随后规划资源、部署负载，最后进入运维闭环。</p>
+    <figure class="diagram">
+      <svg viewBox="0 0 920 250" role="img" aria-label="实施阶段总览流程图">
+        <defs>
+          <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+            <path d="M0,0 L8,3 L0,6 Z" fill="#0078d4"/>
+          </marker>
+        </defs>
+        <!-- phase boxes -->
+        <g font-family="Segoe UI, sans-serif" font-size="13" text-anchor="middle">
+          <g>
+            <rect x="10" y="40" width="150" height="64" rx="8" fill="#deecf9" stroke="#0078d4"/>
+            <text x="85" y="66" font-weight="600" fill="#004578">① 规划与治理</text>
+            <text x="85" y="86" fill="#484644" font-size="11.5">区域 · 团队 · 路线</text>
+          </g>
+          <g>
+            <rect x="190" y="40" width="150" height="64" rx="8" fill="#deecf9" stroke="#0078d4"/>
+            <text x="265" y="66" font-weight="600" fill="#004578">② 订阅与身份</text>
+            <text x="265" y="86" fill="#484644" font-size="11.5">订阅 · Entra ID · RBAC</text>
+          </g>
+          <g>
+            <rect x="370" y="40" width="150" height="64" rx="8" fill="#deecf9" stroke="#0078d4"/>
+            <text x="445" y="62" font-weight="600" fill="#004578">③ 网络与 DNS</text>
+            <text x="445" y="82" fill="#484644" font-size="11.5">Hub-Spoke · ER</text>
+            <text x="445" y="97" fill="#484644" font-size="11.5">Private DNS</text>
+          </g>
+          <g>
+            <rect x="550" y="40" width="150" height="64" rx="8" fill="#deecf9" stroke="#0078d4"/>
+            <text x="625" y="62" font-weight="600" fill="#004578">④ 资源与部署</text>
+            <text x="625" y="82" fill="#484644" font-size="11.5">选型 · 配额 · 存储</text>
+            <text x="625" y="97" fill="#484644" font-size="11.5">IaC 部署</text>
+          </g>
+          <g>
+            <rect x="730" y="40" width="150" height="64" rx="8" fill="#0078d4" stroke="#005a9e"/>
+            <text x="805" y="66" font-weight="600" fill="#ffffff">⑤ 运维闭环</text>
+            <text x="805" y="86" fill="#eaf3fb" font-size="11.5">监控 · 故障排查</text>
+          </g>
+          <!-- arrows -->
+          <line x1="160" y1="72" x2="188" y2="72" stroke="#0078d4" stroke-width="2" marker-end="url(#arrow)"/>
+          <line x1="340" y1="72" x2="368" y2="72" stroke="#0078d4" stroke-width="2" marker-end="url(#arrow)"/>
+          <line x1="520" y1="72" x2="548" y2="72" stroke="#0078d4" stroke-width="2" marker-end="url(#arrow)"/>
+          <line x1="700" y1="72" x2="728" y2="72" stroke="#0078d4" stroke-width="2" marker-end="url(#arrow)"/>
+          <!-- baseline -->
+          <rect x="10" y="150" width="870" height="58" rx="8" fill="#f3f9fd" stroke="#c7e0f4"/>
+          <text x="445" y="175" font-weight="600" fill="#004578">贯穿全程：云安全（Entra ID / 最小权限 / MFA / PIM）· 命名与 Tag 规范 · 成本治理</text>
+          <text x="445" y="194" fill="#484644" font-size="11.5">安全与治理不是某个阶段，而是每个阶段都要落实的横切要求</text>
+        </g>
+      </svg>
+      <figcaption>图 1 · 出海 Azure 落地的五个阶段与横切治理</figcaption>
+    </figure>
+
+    <h2 class="section-title">章节导航</h2>
+    <div class="card-grid">
+      <a class="card" href="./01-planning-governance.html">
+        <div class="num">01</div><h3>项目规划与组织</h3>
+        <p>区域选择、团队角色、分阶段路线图与上线前的 Azure 赋能就绪。</p>
+        <div class="tags"><span class="tag">Region</span><span class="tag">Roadmap</span><span class="tag">Readiness</span></div>
+      </a>
+      <a class="card" href="./02-subscriptions-identity.html">
+        <div class="num">02</div><h3>订阅与身份</h3>
+        <p>按部门拆分的多订阅模型、Entra ID、RBAC 三要素与自定义角色。</p>
+        <div class="tags"><span class="tag">Subscription</span><span class="tag">Entra ID</span><span class="tag">RBAC</span></div>
+      </a>
+      <a class="card" href="./03-network-architecture.html">
+        <div class="num">03</div><h3>网络架构</h3>
+        <p>Hub-Spoke 拓扑、网段与子网规划、ExpressRoute 双 Peering 设计。</p>
+        <div class="tags"><span class="tag">Hub-Spoke</span><span class="tag">Subnet</span><span class="tag">ExpressRoute</span></div>
+      </a>
+      <a class="card" href="./04-dns-design.html">
+        <div class="num">04</div><h3>DNS 设计</h3>
+        <p>Private DNS Zone 集中共享、unbound 转发、多订阅与多区域解析。</p>
+        <div class="tags"><span class="tag">Private DNS</span><span class="tag">unbound</span><span class="tag">Multi-region</span></div>
+      </a>
+      <a class="card" href="./05-resources-capacity.html">
+        <div class="num">05</div><h3>资源与容量规划</h3>
+        <p>VM 系列与操作系统选型、配额规划、中间件选型与折扣 SKU 策略。</p>
+        <div class="tags"><span class="tag">VM SKU</span><span class="tag">Quota</span><span class="tag">RI / Savings</span></div>
+      </a>
+      <a class="card" href="./06-storage.html">
+        <div class="num">06</div><h3>存储设计</h3>
+        <p>Blob 存储账户概念、SDK 接入（Java/Python/Go）与 AzCopy 迁移。</p>
+        <div class="tags"><span class="tag">Blob</span><span class="tag">SDK</span><span class="tag">AzCopy</span></div>
+      </a>
+      <a class="card" href="./07-cloud-security.html">
+        <div class="num">07</div><h3>云安全</h3>
+        <p>最小权限落地、PIM、条件访问、共用账号反面案例与改进方案。</p>
+        <div class="tags"><span class="tag">Least Privilege</span><span class="tag">PIM</span><span class="tag">MFA</span></div>
+      </a>
+      <a class="card" href="./08-deployment-iac.html">
+        <div class="num">08</div><h3>部署执行与 IaC</h3>
+        <p>Terraform 实践、执行节奏与决策日志、资源命名与 Tag 规范。</p>
+        <div class="tags"><span class="tag">Terraform</span><span class="tag">Naming</span><span class="tag">Tag</span></div>
+      </a>
+      <a class="card" href="./09-operations.html">
+        <div class="num">09</div><h3>运维与故障排查</h3>
+        <p>VM 计费与磁盘要点、Bastion、Portal 加速，以及深度排障手册。</p>
+        <div class="tags"><span class="tag">Ops</span><span class="tag">Bastion</span><span class="tag">Troubleshoot</span></div>
+      </a>
+    </div>
+
+    <h2 class="section-title">如何使用本指南</h2>
+    <ol class="steps">
+      <li><strong>从 01 通读到 09</strong>：首次实施建议按阶段顺序阅读，建立完整的落地心智模型。</li>
+      <li><strong>替换示例值</strong>：所有订阅 ID、租户、网段、机型、域名均为占位，落地前替换为客户真实环境。</li>
+      <li><strong>与微软团队对齐</strong>：网络、DNS、配额、折扣等关键决策点请与对接的 CSA / AE 复核确认。</li>
+      <li><strong>沉淀为客户 KB</strong>：将本指南裁剪为客户内部知识库，新开订阅 / 新区域时按清单执行。</li>
+    </ol>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="inner">
+    <div class="disclaimer">
+      <strong>免责声明：</strong>本文档为通用实施模板，内容基于真实项目经验做匿名化重述，不代表任何特定客户的真实配置。文中示例的订阅、租户、IP、域名、机型与命令参数均需结合实际环境验证后使用；Azure 产品能力、配额与计费以微软官方文档与商务约定为准。
+    </div>
+    <div>© 海外 Azure 云项目实施指南 · 架构师实践沉淀 · 仅供实施参考</div>
+  </div>
+</footer>
+
+</body>
+</html>

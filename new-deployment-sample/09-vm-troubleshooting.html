@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>虚拟机深度故障排查 — 海外 Azure 实施指南</title>
+<meta name="description" content="紧急模式恢复、LVM 跨数据中心克隆问题、磁盘缓存与突发性能、ATOP 内存/OOM 排查、查询虚拟机重启原因等 Azure VM 深度运维。">
+<link rel="stylesheet" href="./assets/style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <div class="bar">
+    <a class="brand" href="./index.html">
+      <svg class="logo" viewBox="0 0 23 23" aria-hidden="true"><rect x="1" y="1" width="10" height="10" fill="#f25022"/><rect x="12" y="1" width="10" height="10" fill="#7fba00"/><rect x="1" y="12" width="10" height="10" fill="#00a4ef"/><rect x="12" y="12" width="10" height="10" fill="#ffb900"/></svg>
+      海外 Azure 实施指南 <small>Azure Landing Guide</small>
+    </a>
+    <nav class="top-nav">
+      <a href="./01-planning-governance.html">规划治理</a>
+      <a href="./02-subscriptions-identity.html">订阅身份</a>
+      <a href="./03-network-architecture.html">网络</a>
+      <a href="./04-dns-design.html">DNS</a>
+      <a href="./05-resources-capacity.html">资源容量</a>
+      <a href="./06-storage.html">存储</a>
+      <a href="./07-cloud-security.html">安全</a>
+      <a href="./08-deployment-iac.html">部署</a>
+      <a href="./09-operations.html" class="active">运维</a>
+    </nav>
+  </div>
+</header>
+
+<div class="breadcrumb"><a href="./index.html">首页</a><span>›</span><a href="./09-operations.html">09 运维与故障排查</a><span>›</span>虚拟机深度故障排查</div>
+
+<main>
+  <div class="page">
+    <aside class="toc">
+      <strong>本页目录</strong>
+      <a href="#emergency">紧急模式恢复</a>
+      <a href="#lvm">LVM 克隆问题</a>
+      <a href="#cache">磁盘缓存</a>
+      <a href="#burst">磁盘突发性能</a>
+      <a href="#atop">ATOP 内存排查</a>
+      <a href="#reboot">查询重启原因</a>
+    </aside>
+
+    <article class="content">
+      <h1>虚拟机深度故障排查</h1>
+      <p class="lead">本页是 <a href="./09-operations.html">第 09 章</a> 的深度延伸，收录需要分步操作的疑难场景：fstab 错误导致的紧急模式恢复、LVM 跨数据中心克隆、磁盘缓存与突发性能机制、ATOP 排查 OOM、以及查询底层物理机故障引发的重启。</p>
+
+      <h2 id="emergency">虚拟机紧急模式恢复</h2>
+      <p><strong>现象：</strong>因 <code>/etc/fstab</code> 配置错误（常见于数据盘挂载失败），VM 重启后进入紧急模式——无法 ping 通、无法 SSH，串行控制台显示 <em>"You are in emergency mode"</em>。</p>
+      <div class="callout info">
+        <span class="t">恢复思路</span>
+        故障在于启动盘无法正常启动。把故障 VM 的<strong>启动盘换成一块正常的临时启动盘</strong>，将故障启动盘<strong>作为数据盘挂到该 VM 上修复</strong>，修复 fstab 后再换回。
+      </div>
+      <h3>操作步骤</h3>
+      <ol class="steps">
+        <li><strong>创建测试 VM</strong>：在故障 VM 所在<strong>同一可用区</strong>新建一台 Linux VM（OS 尽量一致，仅含 OS 盘）。</li>
+        <li><strong>删除测试 VM 但保留 OS 盘</strong>：删除时<strong>不要</strong>勾选「Delete OS disk with VM」，得到一块干净的可启动 OS 盘。</li>
+        <li><strong>卸载故障 VM 数据盘</strong>：在故障 VM 的 Disks → Data Disks → Detach，记录好磁盘名称后 Save。</li>
+        <li><strong>交换 OS 盘</strong>：故障 VM → <strong>Swap OS Disk</strong> → 选刚才那块干净 OS 盘 → 输入故障 VM 名确认。</li>
+        <li><strong>挂回故障 OS 盘作数据盘</strong>：Disks → Attach existing disks → 选故障 VM 的原 OS 盘 → Apply，然后重启。</li>
+        <li><strong>SSH 修复</strong>：VM 现可正常 SSH，挂载原 OS 盘修正 <code>/etc/fstab</code>（用 UUID + nofail）。</li>
+        <li><strong>还原</strong>：卸下作数据盘的原 OS 盘 → Swap OS Disk 换回 → 恢复数据盘 → 重启，修复完成。</li>
+      </ol>
+      <div class="callout tip">
+        <span class="t">预防</span>
+        根因几乎都是数据盘挂载方式不当。坚持 <strong>UUID + <code>defaults,nofail</code></strong> 挂载，可从源头避免进入紧急模式。
+      </div>
+
+      <h2 id="lvm">LVM 跨数据中心克隆问题</h2>
+      <p>若 VM 使用 LVM 且做了<strong>跨数据中心的磁盘级复制 / 克隆</strong>，启动后可能找不到 LVM 挂载点，<code>lvscan</code> 报错：</p>
+      <pre><code>Devices file sys_wwid naa.&lt;wwid&gt; PVID &lt;pvid&gt; last seen on /dev/sda not found.</code></pre>
+      <p><strong>原因：</strong>克隆保留了源机 <code>/etc/lvm/devices/system.devices</code>，其中记录的设备 WWID 与新机不符（与 <code>virt-sysprep</code> 同类问题）。</p>
+      <p><strong>解决：</strong>克隆后在新 VM 上重建该文件：</p>
+      <pre><code>rm /etc/lvm/devices/system.devices
+vgimportdevices -a              # 导入所有可见 PV
+# 或仅导入特定 PV：
+lvmdevices --adddev /dev/sda4</code></pre>
+
+      <h2 id="cache">磁盘缓存</h2>
+      <p>Azure 用物理机 RAM / 本地 SSD 作磁盘缓存以提升性能。关键点：</p>
+      <ul>
+        <li>仅 <strong>&lt; 4 TB</strong> 的磁盘支持缓存。</li>
+        <li><strong>写缓存需谨慎</strong>：物理机故障时，已写入 RAM 但未落盘的数据可能丢失。</li>
+        <li>VM 与磁盘各有独立的吞吐 / IOPS 指标，需分别评估（如 D2ls_v5 最大非缓存 IOPS 3750、吞吐 85 MB/s）。</li>
+      </ul>
+
+      <h2 id="burst">磁盘突发性能</h2>
+      <p>突发可在短时间内显著提升 IOPS / 吞吐，适用于：缩短启动时间、周期性批处理、流量高峰。两种模式：</p>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th></th><th>基于额度的突发</th><th>按需突发</th></tr></thead>
+        <tbody>
+          <tr><td>方案</td><td>短时缩放（≤ 30 分钟）</td><td>短时缩放（不限时长）</td></tr>
+          <tr><td>成本</td><td><span class="badge green">免费</span></td><td><span class="badge amber">额外计费（可变）</span></td></tr>
+          <tr><td>可用性</td><td>高级 SSD ≤ 512 GiB、标准 SSD ≤ 1024 GiB</td><td>高级 SSD &gt; 512 GiB</td></tr>
+          <tr><td>启用</td><td>合格磁盘默认开启</td><td>用户手动开启</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p>例：P4 默认 120 IOPS / 25 MB/s，突发后可达 3500 IOPS / 170 MB/s，启动最多快 6 倍。若工作负载长期突发，建议直接<strong>提升性能层级</strong>而非依赖突发。</p>
+
+      <h2 id="atop">ATOP 内存 / OOM 排查</h2>
+      <p><strong>场景：</strong>MySQL 等内存密集 VM 出现磁盘读突增 + 可用内存骤降 + 最终 OOM。用 ATOP 记录历史指标定位根因。</p>
+      <h3>部署 ATOP</h3>
+      <pre><code>yum install -y atop
+echo 'LOGOPTS=""'        &gt;  /etc/sysconfig/atop
+echo 'LOGINTERVAL=60'    &gt;&gt; /etc/sysconfig/atop   # 每 60 秒采样
+echo 'LOGGENERATIONS=60' &gt;&gt; /etc/sysconfig/atop   # 保留 60 天
+echo 'LOGPATH=/data/tmp/atop' &gt;&gt; /etc/sysconfig/atop
+systemctl enable --now atop
+systemctl enable --now atop-rotate.timer</code></pre>
+      <h3>常用操作</h3>
+      <ul>
+        <li>读历史日志：<code>atop -r &lt;file&gt;</code>；翻页 <code>t</code> / <code>T</code>；按时间跳转 <code>b</code>（hh:mm）。</li>
+        <li>视图切换：<code>m</code> 按内存排序、<code>d</code> 磁盘、<code>n</code> 网络、<code>c</code> 完整命令行。</li>
+        <li>关注列：<strong>VGROW</strong>（采样内虚拟内存增量）、<strong>RDDISK</strong>（磁盘读）、<code>EXC=9</code> 表示被 kill。</li>
+      </ul>
+      <div class="callout info">
+        <span class="t">典型根因链</span>
+        内存长期高位（free ram &lt; 200M）→ 某定时任务（如 <code>dnf makecache</code>）瞬时增内存 → 触发页面回收 kswapd0 → 无 swap 只能从磁盘重读 → 磁盘读冲高、CPU/带宽跑满 → 最终 OOM kill MySQL。
+      </div>
+      <div class="callout tip">
+        <span class="t">建议</span>
+        增大 VM 内存规格；保持平均内存使用 ≤ 80%，不要长期满负荷；临时性内存不足可加 swap 缓解，但 swap 不能替代物理内存。
+      </div>
+
+      <h2 id="reboot">查询虚拟机重启原因</h2>
+      <p>当 uptime 异常变短或监控出现指标空窗，多为底层物理机故障导致 VM 漂移 / 重启。两种查询方式：</p>
+      <h3>方式一：Portal Resource Health</h3>
+      <p>VM → Help → <strong>Resource Health</strong> → Health history，可看到如 <em>"Host server crashed/reboot (Unplanned)"</em> 的记录及时间——即物理机故障后 VM 漂移到了正常物理机。</p>
+      <h3>方式二：Resource Graph Explorer（批量）</h3>
+      <p>用 KQL 批量查询多台 VM 的热迁移 / 宕机重启事件：</p>
+      <pre><code>healthresourcechanges
+| where type =~ 'microsoft.resources/changes'
+| where properties.targetResourceType =~ 'microsoft.resourcehealth/resourceannotations'
+| extend Timestamp = todatetime(properties.changeAttributes.timestamp)
+| extend ResourceId = split(properties.targetResourceId, '/providers/Microsoft.ResourceHealth/resourceAnnotations/current')[0]
+| extend VMName = tostring(split(ResourceId, '/')[8])
+| extend AnnotationName = split(properties['changes']['properties.annotationName']['newValue'], '//')[0]
+| where AnnotationName contains 'VirtualMachineHostCrashed'
+     or AnnotationName contains 'VirtualMachineHostRebootedForRepair'
+     or AnnotationName contains 'LiveMigrationSucceeded'
+     or AnnotationName contains 'VirtualMachineRebootInitiatedForPlannedMaintenance'
+| project Timestamp, VMName, AnnotationName | order by Timestamp desc</code></pre>
+      <p>结果可区分热迁移、计划维护重启与物理机宕机重启。如需告警可结合脚本 / 自动化定期查询。</p>
+
+    </article>
+  </div>
+
+  <div class="pager">
+    <a href="./09-operations.html"><div class="dir">← 返回</div><div class="ttl">09 运维与故障排查</div></a>
+    <a class="next" href="./index.html"><div class="dir">回到 →</div><div class="ttl">指南首页</div></a>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="inner">
+    <div class="disclaimer"><strong>免责声明：</strong>本文档为通用实施模板，内容基于真实项目经验做匿名化重述。示例的订阅、网段、机型、人员均为占位，需结合实际环境验证；Azure 能力、配额与计费以官方文档与商务约定为准。</div>
+    <div>© 海外 Azure 云项目实施指南 · 架构师实践沉淀 · 仅供实施参考</div>
+  </div>
+</footer>
+
+</body>
+</html>

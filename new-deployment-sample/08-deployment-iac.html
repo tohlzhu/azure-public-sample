@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>08 · 部署执行与 IaC — 海外 Azure 实施指南</title>
+<meta name="description" content="Terraform / IaC 落地实践、分阶段部署节奏、跨部门协同的决策日志与经验沉淀，以及资源命名、缩写、Tag 规范。">
+<link rel="stylesheet" href="./assets/style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <div class="bar">
+    <a class="brand" href="./index.html">
+      <svg class="logo" viewBox="0 0 23 23" aria-hidden="true"><rect x="1" y="1" width="10" height="10" fill="#f25022"/><rect x="12" y="1" width="10" height="10" fill="#7fba00"/><rect x="1" y="12" width="10" height="10" fill="#00a4ef"/><rect x="12" y="12" width="10" height="10" fill="#ffb900"/></svg>
+      海外 Azure 实施指南 <small>Azure Landing Guide</small>
+    </a>
+    <nav class="top-nav">
+      <a href="./01-planning-governance.html">规划治理</a>
+      <a href="./02-subscriptions-identity.html">订阅身份</a>
+      <a href="./03-network-architecture.html">网络</a>
+      <a href="./04-dns-design.html">DNS</a>
+      <a href="./05-resources-capacity.html">资源容量</a>
+      <a href="./06-storage.html">存储</a>
+      <a href="./07-cloud-security.html">安全</a>
+      <a href="./08-deployment-iac.html" class="active">部署</a>
+      <a href="./09-operations.html">运维</a>
+    </nav>
+  </div>
+</header>
+
+<div class="breadcrumb"><a href="./index.html">首页</a><span>›</span>08 部署执行与 IaC</div>
+
+<main>
+  <div class="page">
+    <aside class="toc">
+      <strong>本页目录</strong>
+      <a href="#iac">IaC 实践</a>
+      <a href="#repo">代码库组织</a>
+      <a href="#cadence">部署节奏</a>
+      <a href="#decisionlog">决策日志</a>
+      <a href="#lessons">协同经验</a>
+      <a href="#naming">命名规范</a>
+      <a href="#abbr">缩写清单</a>
+      <a href="#tag">Tag 规范</a>
+    </aside>
+
+    <article class="content">
+      <h1>08 · 部署执行与 IaC</h1>
+      <p class="lead">环境设计完成后进入落地。本章给出基础设施即代码（IaC）的实践要点、分阶段部署节奏、跨部门协同的决策与经验沉淀，以及统一的命名 / 缩写 / Tag 规范——这些规范是后续自动化与运维的基础。</p>
+
+      <h2 id="iac">基础设施即代码（IaC）实践</h2>
+      <p>用 <strong>Terraform</strong> 描述全部基础设施，所有资源通过代码创建、评审、版本化，杜绝手工点击：</p>
+      <div class="card-grid">
+        <div class="card" style="cursor:default"><div class="num">原则</div><h3>一切皆代码</h3><p>VNet、子网、NSG、DNS Zone、存储、VM 全部 Terraform 管理。</p></div>
+        <div class="card" style="cursor:default"><div class="num">原则</div><h3>评审后合并</h3><p>变更走 PR，至少一人评审，<code>plan</code> 结果可见再 <code>apply</code>。</p></div>
+        <div class="card" style="cursor:default"><div class="num">原则</div><h3>状态远端化</h3><p>State 存 Azure Storage + 加锁，团队协作不冲突。</p></div>
+        <div class="card" style="cursor:default"><div class="num">原则</div><h3>环境隔离</h3><p>用 workspace / 目录区分 prod / staging / sandbox。</p></div>
+      </div>
+      <div class="callout tip">
+        <span class="t">学习资源</span>
+        Terraform 基础可参考社区中文教程（搜索"Terraform 中文入门"）；Azure Provider 用法见 <a href="https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs" target="_blank" rel="noopener">官方 azurerm Provider 文档</a>。深层问题建议引入 IaC 专家做架构评审。
+      </div>
+
+      <h2 id="repo">代码库组织建议</h2>
+      <p>把 Terraform 代码按职责拆分为多个仓库 / 模块，避免单仓巨石：</p>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>仓库 / 模块</th><th>职责</th><th>负责团队</th></tr></thead>
+        <tbody>
+          <tr><td><code>infra-hub</code></td><td>Hub 网络、ExpressRoute、共享 DNS、Bastion</td><td>平台 / 网络团队</td></tr>
+          <tr><td><code>infra-spoke-&lt;app&gt;</code></td><td>各业务 Spoke 的 VNet、子网、NSG</td><td>对应业务团队</td></tr>
+          <tr><td><code>infra-modules</code></td><td>可复用模块（标准 VNet、标准 VM、命名/Tag）</td><td>平台团队维护</td></tr>
+          <tr><td><code>infra-data</code></td><td>大数据组件、中间件、存储</td><td>数据团队</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <div class="callout info">
+        <span class="t">提示</span>
+        把命名、Tag、网段等约定固化到<strong>共享模块</strong>，各团队引用即可，保证全局一致。示例仓库地址请替换为团队内部 Git 仓库。
+      </div>
+
+      <h2 id="cadence">分阶段部署节奏</h2>
+      <p>大型迁移建议按"基建 → 中间件 → 业务 → 测试 → 生产"分阶段推进，各业务线并行但有统一里程碑：</p>
+      <figure class="diagram">
+        <svg viewBox="0 0 700 120" role="img" aria-label="部署阶段时间线">
+          <g font-family="Segoe UI, sans-serif" font-size="12">
+            <line x1="40" y1="60" x2="660" y2="60" stroke="#0078d4" stroke-width="2"/>
+            <g text-anchor="middle">
+              <circle cx="90" cy="60" r="7" fill="#0078d4"/><text x="90" y="40" fill="#323130">专线 + Hub</text><text x="90" y="88" fill="#797775" font-size="10.5">基础网络</text>
+              <circle cx="230" cy="60" r="7" fill="#0078d4"/><text x="230" y="40" fill="#323130">基础资源</text><text x="230" y="88" fill="#797775" font-size="10.5">中间件 / 大数据</text>
+              <circle cx="370" cy="60" r="7" fill="#0078d4"/><text x="370" y="40" fill="#323130">业务部署</text><text x="370" y="88" fill="#797775" font-size="10.5">CI/CD 上线</text>
+              <circle cx="510" cy="60" r="7" fill="#ffb900"/><text x="510" y="40" fill="#323130">提测</text><text x="510" y="88" fill="#797775" font-size="10.5">交付测试</text>
+              <circle cx="630" cy="60" r="7" fill="#107c10"/><text x="630" y="40" fill="#323130">投产</text><text x="630" y="88" fill="#797775" font-size="10.5">一次性切换</text>
+            </g>
+          </g>
+        </svg>
+        <figcaption>图 1 · 典型迁移部署里程碑（实际时间窗按项目排期）</figcaption>
+      </figure>
+
+      <h2 id="decisionlog">关键决策日志</h2>
+      <p>把跨部门协同中的关键决策沉淀为决策日志，而非散落在会议纪要中。下表为通用范式：</p>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>议题</th><th>决策</th><th>理由 / 影响</th></tr></thead>
+        <tbody>
+          <tr><td>公网域名管理</td><td>由专人统一采购与管理二级域名</td><td>避免分散申请导致解析与续费混乱</td></tr>
+          <tr><td>云下 DNS Server</td><td>由网络团队统一建设并对接云上转发</td><td>支撑混合解析（见 <a href="./04-dns-design.html">第 04 章</a>）</td></tr>
+          <tr><td>切换策略</td><td>采用一次性切换（cutover）</td><td>各业务线测试充分后统一切流，降低双跑复杂度</td></tr>
+          <tr><td>对象存储接入</td><td>各业务改造为 Blob SDK 接入</td><td>替代原 S3 兼容接口（见 <a href="./06-blob-sdk.html">SDK 集成</a>）</td></tr>
+        </tbody>
+      </table>
+      </div>
+
+      <h2 id="lessons">跨部门协同经验</h2>
+      <ul>
+        <li><strong>固定例会节奏</strong>：项目期间每周固定 1–2 次例会，对齐进度、暴露阻塞、跟踪决策项。</li>
+        <li><strong>明确 PMO 角色</strong>：每条业务线配 PMO 跟踪交付，避免技术负责人既做又管。</li>
+        <li><strong>依赖前置</strong>：专线、域名、配额等长周期事项尽早启动，避免阻塞后续部署。</li>
+        <li><strong>培训前置</strong>：业务团队提前熟悉 Azure 环境与 Terraform，减少落地期学习成本（见 <a href="./01-planning-governance.html">第 01 章</a>）。</li>
+      </ul>
+
+      <h2 id="naming">资源命名规范</h2>
+      <p>参考 <a href="https://learn.microsoft.com/zh-cn/azure/cloud-adoption-framework/ready/azure-best-practices/resource-naming" target="_blank" rel="noopener">Azure CAF 命名最佳实践</a>，结合项目约定：</p>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>资源</th><th>命名约定</th><th>示例</th></tr></thead>
+        <tbody>
+          <tr><td>默认资源组</td><td><code>default-rg</code></td><td>统一默认 RG，无特殊情况不手动新建</td></tr>
+          <tr><td>虚拟网络 VNet</td><td><code>vnet-{region}-{org}</code></td><td><code>vnet-uaen-tsp</code></td></tr>
+          <tr><td>子网 Subnet</td><td><code>snet-{region}-{org}-vnet-{name}</code></td><td><code>snet-uaen-tsp-vnet-app</code></td></tr>
+          <tr><td>网络安全组 NSG</td><td><code>nsg-{region}-{org}-vnet</code></td><td><code>nsg-uaen-tsp-vnet</code></td></tr>
+        </tbody>
+      </table>
+      </div>
+      <div class="callout warn">
+        <span class="t">建议</span>
+        命名一旦确定要全局一致，并固化到 Terraform 模块强制执行；CSA 建议统一默认资源组名称，避免资源散落难以治理。
+      </div>
+
+      <h2 id="abbr">缩写清单</h2>
+      <p>统一区域与业务缩写，便于命名与沟通（按项目实际扩充）：</p>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>缩写</th><th>含义</th></tr></thead>
+        <tbody>
+          <tr><td><code>sea</code></td><td>South East Asia（东南亚）</td></tr>
+          <tr><td><code>gwc</code></td><td>Germany West Central（德国中西部）</td></tr>
+          <tr><td><code>uaen</code></td><td>UAE North（阿联酋北部）</td></tr>
+          <tr><td><code>uaec</code></td><td>UAE Central（阿联酋中部）</td></tr>
+          <tr><td><code>tsp</code></td><td>Telematics Service Provider（车联网服务）</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p>区域缩写建议直接采用 <a href="https://learn.microsoft.com/zh-cn/azure/cloud-adoption-framework/ready/azure-best-practices/resource-abbreviations" target="_blank" rel="noopener">CAF 服务缩写</a>，业务缩写由项目自定义。</p>
+
+      <h2 id="tag">Tag 规范</h2>
+      <p>统一 Tag 便于成本归集、资源归属与自动化筛选（参考 <a href="https://learn.microsoft.com/zh-cn/azure/cloud-adoption-framework/ready/azure-best-practices/resource-tagging" target="_blank" rel="noopener">CAF Tag 设计</a>）：</p>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>Tag 名</th><th>取值示例</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td><code>org</code></td><td>tsp / cockpit / map / ad / core</td><td>所属部门 / 业务线</td></tr>
+          <tr><td><code>region</code></td><td>uaen / gwc / sea</td><td>部署区域</td></tr>
+          <tr><td><code>project</code></td><td>uae-tsp / uae-pki / uae-hub</td><td>所属项目</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <div class="callout tip">
+        <span class="t">落地建议</span>
+        用 Azure Policy 在管理组层级强制必填 Tag（见 <a href="./07-cloud-security.html#mg">第 07 章</a>），未打 Tag 的资源拒绝创建，保证成本与归属可追溯。
+      </div>
+
+    </article>
+  </div>
+
+  <div class="pager">
+    <a href="./07-cloud-security.html"><div class="dir">← 上一页</div><div class="ttl">07 云安全</div></a>
+    <a class="next" href="./09-operations.html"><div class="dir">下一页 →</div><div class="ttl">09 运维与故障排查</div></a>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="inner">
+    <div class="disclaimer"><strong>免责声明：</strong>本文档为通用实施模板，内容基于真实项目经验做匿名化重述。示例的订阅、网段、机型、人员均为占位，需结合实际环境验证；Azure 能力、配额与计费以官方文档与商务约定为准。</div>
+    <div>© 海外 Azure 云项目实施指南 · 架构师实践沉淀 · 仅供实施参考</div>
+  </div>
+</footer>
+
+</body>
+</html>

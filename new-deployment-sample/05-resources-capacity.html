@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>05 · 资源与容量规划 — 海外 Azure 实施指南</title>
+<meta name="description" content="VM 系列与操作系统选型、vCPU 配额规划、中间件托管优先选型、日志方案与折扣 SKU / RI / Savings plan 策略。">
+<link rel="stylesheet" href="./assets/style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <div class="bar">
+    <a class="brand" href="./index.html">
+      <svg class="logo" viewBox="0 0 23 23" aria-hidden="true"><rect x="1" y="1" width="10" height="10" fill="#f25022"/><rect x="12" y="1" width="10" height="10" fill="#7fba00"/><rect x="1" y="12" width="10" height="10" fill="#00a4ef"/><rect x="12" y="12" width="10" height="10" fill="#ffb900"/></svg>
+      海外 Azure 实施指南 <small>Azure Landing Guide</small>
+    </a>
+    <nav class="top-nav">
+      <a href="./01-planning-governance.html">规划治理</a>
+      <a href="./02-subscriptions-identity.html">订阅身份</a>
+      <a href="./03-network-architecture.html">网络</a>
+      <a href="./04-dns-design.html">DNS</a>
+      <a href="./05-resources-capacity.html" class="active">资源容量</a>
+      <a href="./06-storage.html">存储</a>
+      <a href="./07-cloud-security.html">安全</a>
+      <a href="./08-deployment-iac.html">部署</a>
+      <a href="./09-operations.html">运维</a>
+    </nav>
+  </div>
+</header>
+
+<div class="breadcrumb"><a href="./index.html">首页</a><span>›</span>05 资源与容量规划</div>
+
+<main>
+  <div class="page">
+    <aside class="toc">
+      <strong>本页目录</strong>
+      <a href="#vm">VM 系列选型</a>
+      <a href="#os">操作系统选型</a>
+      <a href="#quota">配额规划</a>
+      <a href="#middleware">中间件选型</a>
+      <a href="#bigdata">自建大数据组件</a>
+      <a href="#logging">日志与监控</a>
+      <a href="#discount">折扣 SKU 策略</a>
+    </aside>
+
+    <article class="content">
+      <h1>05 · 资源与容量规划</h1>
+      <p class="lead">把"业务规模"翻译成"机型、配额与折扣"。原则：<strong>按 CPU:内存比选 VM 系列，托管优先选中间件，所有选型尽量落在折扣清单里</strong>，并尽早申请配额避免上线被卡。</p>
+
+      <h2 id="vm">VM 系列选型</h2>
+      <p>按 CPU:内存比选择系列，统一同代（v5 / v6）便于切换大小：</p>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>CPU:内存</th><th>推荐系列</th><th>示例规格</th><th>典型用途</th></tr></thead>
+        <tbody>
+          <tr><td>1 : 2</td><td>Standard_D{n}ls_v6 / Standard_D{n}als_v5</td><td>D8ls_v5</td><td>计算密集、内存占用低</td></tr>
+          <tr><td>1 : 4</td><td>Standard_D{n}s_v5</td><td>D16s_v5</td><td>通用应用（默认首选）</td></tr>
+          <tr><td>1 : 8</td><td>Standard_E{n}s_v5</td><td>E16s_v5</td><td>内存密集（缓存、大数据）</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <div class="callout tip">
+        <span class="t">系列要点</span>
+        <ul style="margin:6px 0">
+          <li>Dls v5 / Ds v5 / Es v5 <strong>不带本地临时盘</strong>，三者之间可相互"切换大小"。</li>
+          <li>带临时盘的机型<strong>无法重置为不带临时盘</strong>的机型，选型时一次定好。</li>
+          <li>系统盘统一用 <strong>Premium SSD V2（Premium LRS）</strong>；注意 Premium SSD v2 <strong>不能做系统盘</strong>，详见 <a href="./09-operations.html#disk">运维 · 磁盘要点</a>。</li>
+        </ul>
+      </div>
+
+      <h2 id="os">操作系统选型</h2>
+      <ul>
+        <li><strong>Ubuntu 24.04 x64</strong></li>
+        <li><strong>Rocky Linux 9.6</strong>（推荐用于替代 RHEL 以降低 OS 费用）</li>
+        <li><strong>RHEL</strong> 属收费服务，可通过 <strong>Azure Hybrid Benefit（BYOC）</strong>关联已购授权免除费用</li>
+      </ul>
+      <div class="callout warn">
+        <span class="t">Rocky 9.6 需先接受协议</span>
+        新开订阅使用 Rocky 9.6 前需执行一次接受许可的动作（每个订阅仅需 1 次），建议沉淀为内部 KB：
+<pre><code>az vm image accept-terms --urn "resf:rockylinux-x86_64:9-base:latest"</code></pre>
+        可写脚本遍历所有订阅批量执行（<code>az account list</code> → 逐个 <code>az account set</code> → <code>accept-terms</code>）。
+      </div>
+
+      <h2 id="quota">配额规划</h2>
+      <p>单订阅、单区域默认 VM 配额约 <strong>350 vCPU</strong>；需基于业务板块规划主力机型与配额并提前申请。以某车联网订阅为例：</p>
+      <div class="kv">
+        <div class="row"><div class="k">UAE North 总 vCPU</div><div>约 3300 核</div></div>
+        <div class="row"><div class="k">其中 DSv5（Intel，1:4）</div><div>约 2000 核</div></div>
+        <div class="row"><div class="k">申请方式</div><div>在 Portal 配额页在线提交提额；新区域注意可用区与权限可能需提 case 开通</div></div>
+      </div>
+      <div class="callout info">
+        <span class="t">提配额前先确认可用区</span>
+        所选机型不一定在 3 个可用区都可用，部分区域新订阅相关权限需提 support case 开通。可用 CLI 核对（详见 <a href="./09-operations.html#vm-az">运维 · 查询 VM 多 AZ 支持</a>）。
+      </div>
+
+      <h2 id="middleware">中间件选型</h2>
+      <p>原则：<strong>关键设施（数据库等）有托管优先托管；大数据接受自建，也考虑商业方案。</strong></p>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>需求</th><th>选型</th><th>提供方</th></tr></thead>
+        <tbody>
+          <tr><td>虚拟服务器</td><td>Virtual Machines（Ds/Es/Dls v5 按比例）；SSD 用 Premium SSD V2</td><td>Azure</td></tr>
+          <tr><td>MySQL 8</td><td>Azure Database for MySQL Flexible Server（版本 8.4）</td><td>Azure</td></tr>
+          <tr><td>Redis</td><td>Azure Managed Redis / Azure Cache for Redis（注意集群 / 非集群模式）</td><td>Azure</td></tr>
+          <tr><td>Kafka</td><td>Event Hubs - Premium，或 AutoMQ on AKS</td><td>Azure / ISV</td></tr>
+          <tr><td>对象存储</td><td>Storage Account → Blob（Standard GPv2、ZRS、Flat namespace、Hot）</td><td>Azure</td></tr>
+          <tr><td>Kubernetes</td><td>Azure Kubernetes Service (AKS)</td><td>Azure</td></tr>
+          <tr><td>PostgreSQL</td><td>Azure Database for PostgreSQL Flexible Server</td><td>Azure</td></tr>
+          <tr><td>MongoDB</td><td>Azure DocumentDB / Cosmos DB for MongoDB（需 Mongo 4.2+ 多文档事务）</td><td>Azure</td></tr>
+          <tr><td>数据迁移 DTS</td><td>Azure Database Migration Service</td><td>Azure</td></tr>
+          <tr><td>Doris / OLAP</td><td>StarRocks（商业版或自建）、Doris 自建</td><td>ISV / 自建</td></tr>
+          <tr><td>加速存储</td><td>JuiceFS、BlobFuse2</td><td>ISV / Azure</td></tr>
+          <tr><td>HSM</td><td>Azure Dedicated HSM / Azure Managed HSM</td><td>Azure</td></tr>
+          <tr><td>WAF</td><td>Azure Front Door + WAF</td><td>Azure</td></tr>
+          <tr><td>CDN</td><td>Azure Front Door</td><td>Azure</td></tr>
+        </tbody>
+      </table>
+      </div>
+
+      <h2 id="bigdata">自建大数据组件（老系统示例）</h2>
+      <p>归运力 / 研发部门维护的老系统常以三节点集群自建大数据栈，部署角色分布示例：</p>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>功能大类</th><th>组件及版本</th><th>角色分布（ws01 / ws02 / ws03）</th></tr></thead>
+        <tbody>
+          <tr><td>分布式协调</td><td>Zookeeper 3.5.9</td><td>三节点协调（全依赖）</td></tr>
+          <tr><td>Hadoop 体系</td><td>Hadoop 2.7.7</td><td>主控 NameNode/RM；备 SecondaryNameNode；均含 DataNode/NodeManager</td></tr>
+          <tr><td>HBase 体系</td><td>HBase 2.1.10</td><td>HMaster + RegionServer；ws03 为 backup HMaster</td></tr>
+          <tr><td>计算引擎</td><td>Flink 1.13.5 / Spark 3.0.0</td><td>JobManager + TaskManager；Spark HistoryServer 在 ws01</td></tr>
+          <tr><td>检索引擎</td><td>Elasticsearch 7.15.0</td><td>主 + 从节点</td></tr>
+          <tr><td>任务调度</td><td>Azkaban 4.0.0</td><td>WebServer（ws01）+ ExecutorServer（ws02/ws03）</td></tr>
+          <tr><td>中间件</td><td>Nacos（单机）</td><td>配置 / 注册中心（ws02）</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <div class="callout info"><span class="t">规划建议</span>自建栈接受"新老并存、逐步替换"。为老系统预留独立 <code>bigdata</code> 子网与配额，新系统中间件依赖更多，按上线节奏分批申请。</div>
+
+      <h2 id="logging">日志与监控</h2>
+      <ul>
+        <li>Azure Monitor → <strong>Application Insights</strong>（应用性能 / 链路）</li>
+        <li>Azure Monitor → <strong>Log Analytics</strong>（集中日志查询）</li>
+      </ul>
+
+      <h2 id="discount">折扣 SKU 策略</h2>
+      <p>所有资源选型<strong>优先在折扣清单中选择</strong>以最大化折扣；多区域项目建议申请 <strong>Savings plan</strong> 降低匹配难度。请与对接的 AE / ATS 确认最新清单。</p>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>类型</th><th>系列 / 机型（示例）</th><th>承诺</th><th>覆盖区域</th></tr></thead>
+        <tbody>
+          <tr><td rowspan="2">Virtual Machine</td><td>Intel: Dsv5, Dlsv5, Dlsv6, Esv5 / AMD: Dalsv7, Dasv5</td><td>3yr RI</td><td>All Regions</td></tr>
+          <tr><td>GPU: ND96isr H200 v5 / ND96amsr A100 v4 / ND96isr H100 v5</td><td>3yr RI</td><td>UAE North</td></tr>
+          <tr><td rowspan="2">Storage</td><td>Blob: LRS/ZRS Hot &amp; Cool</td><td>3yr RC</td><td>15 个区域（含 UAE North、Southeast Asia、Japan East、Germany West Central 等）</td></tr>
+          <tr><td>Disk: Premium SSD V2（P10–P50）、PostgreSQL Premium SSD V2</td><td>3yr RC</td><td>15 个区域</td></tr>
+          <tr><td rowspan="3">Database</td><td>MySQL: DDs v4</td><td>1yr RI</td><td>All Regions</td></tr>
+          <tr><td>PostgreSQL: Ds v3</td><td>1yr RI</td><td>All Regions</td></tr>
+          <tr><td>Redis（AMR B/X、Premium）、MongoDB M50、DMS 4 vCore</td><td>RI / RC</td><td>All Regions</td></tr>
+          <tr><td>Analytics</td><td>Event Hubs: Premium</td><td>—</td><td>All Regions</td></tr>
+          <tr><td>Networking</td><td>Bandwidth、NAT Gateway、Load Balancer、ExpressRoute Local</td><td>—</td><td>All Regions</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <div class="callout tip"><span class="t">承诺类型速记</span><strong>RI</strong> = Reserved Instance（预留实例）；<strong>RC</strong> = Reserved Capacity（预留容量）；<strong>Savings plan</strong> = 按小时承诺消费，跨机型 / 跨区域更灵活，适合多区域项目。</div>
+
+    </article>
+  </div>
+
+  <div class="pager">
+    <a href="./04-dns-design.html"><div class="dir">← 上一页</div><div class="ttl">04 DNS 设计</div></a>
+    <a class="next" href="./06-storage.html"><div class="dir">下一页 →</div><div class="ttl">06 存储设计</div></a>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="inner">
+    <div class="disclaimer"><strong>免责声明：</strong>本文档为通用实施模板，内容基于真实项目经验做匿名化重述。示例的订阅、网段、机型、人员均为占位，需结合实际环境验证；Azure 能力、配额与计费以官方文档与商务约定为准。</div>
+    <div>© 海外 Azure 云项目实施指南 · 架构师实践沉淀 · 仅供实施参考</div>
+  </div>
+</footer>
+
+</body>
+</html>

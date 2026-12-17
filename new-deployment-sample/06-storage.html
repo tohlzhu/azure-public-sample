@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>06 · 存储设计 — 海外 Azure 实施指南</title>
+<meta name="description" content="Azure Blob 对象存储概念、存储账户创建配置、AzCopy 迁移（本地 / 跨账户 / S3）与图形化工具；SDK 接入见子页。">
+<link rel="stylesheet" href="./assets/style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <div class="bar">
+    <a class="brand" href="./index.html">
+      <svg class="logo" viewBox="0 0 23 23" aria-hidden="true"><rect x="1" y="1" width="10" height="10" fill="#f25022"/><rect x="12" y="1" width="10" height="10" fill="#7fba00"/><rect x="1" y="12" width="10" height="10" fill="#00a4ef"/><rect x="12" y="12" width="10" height="10" fill="#ffb900"/></svg>
+      海外 Azure 实施指南 <small>Azure Landing Guide</small>
+    </a>
+    <nav class="top-nav">
+      <a href="./01-planning-governance.html">规划治理</a>
+      <a href="./02-subscriptions-identity.html">订阅身份</a>
+      <a href="./03-network-architecture.html">网络</a>
+      <a href="./04-dns-design.html">DNS</a>
+      <a href="./05-resources-capacity.html">资源容量</a>
+      <a href="./06-storage.html" class="active">存储</a>
+      <a href="./07-cloud-security.html">安全</a>
+      <a href="./08-deployment-iac.html">部署</a>
+      <a href="./09-operations.html">运维</a>
+    </nav>
+  </div>
+</header>
+
+<div class="breadcrumb"><a href="./index.html">首页</a><span>›</span>06 存储设计</div>
+
+<main>
+  <div class="page">
+    <aside class="toc">
+      <strong>本页目录</strong>
+      <a href="#concept">Blob 核心概念</a>
+      <a href="#vs-s3">与 AWS S3 的差异</a>
+      <a href="#create">创建存储账户</a>
+      <a href="#sdk">SDK 接入</a>
+      <a href="#azcopy">AzCopy 命令行</a>
+      <a href="#migration">数据迁移</a>
+      <a href="#tools">图形化工具</a>
+    </aside>
+
+    <article class="content">
+      <h1>06 · 存储设计</h1>
+      <p class="lead">Azure Blob 是出海项目最主要的对象存储载体，承载数据产线、训练数据、备份与日志。本章覆盖概念、创建配置与 AzCopy 迁移；<strong>多语言 SDK 接入</strong>较长，单独放在子页 <a href="./06-blob-sdk.html">Blob SDK 接入</a>。</p>
+
+      <h2 id="concept">Blob 核心概念</h2>
+      <p>Blob 存储适合存储巨量非结构化数据（文本 / 二进制）：向浏览器提供图片文档、分布式文件访问、音视频流、日志写入、备份归档、以及供分析使用。三层结构：</p>
+      <div class="kv">
+        <div class="row"><div class="k">存储账户 Storage Account</div><div>全局唯一命名空间，类似 S3 的 bucket 名；终结点 <code>https://&lt;account&gt;.blob.core.windows.net</code></div></div>
+        <div class="row"><div class="k">容器 Container</div><div>组织一组 blob，类似目录；名称 3–63 字符、小写字母 / 数字 / 短横线、不能连续短横线</div></div>
+        <div class="row"><div class="k">Blob</div><div>对象文件：块 Blob（文本 / 二进制，最大约 190.7 TiB）、追加 Blob（日志类追加优化）、页 Blob（随机访问 / VHD）</div></div>
+      </div>
+      <p>blob 寻址示例：<code>https://&lt;account&gt;.blob.core.windows.net/&lt;container&gt;/&lt;blob&gt;</code>。Blob 名区分大小写，最长 1024 字符。</p>
+
+      <h2 id="vs-s3">与 AWS S3 的差异</h2>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>维度</th><th>Azure 存储账户</th><th>AWS S3</th></tr></thead>
+        <tbody>
+          <tr><td>访问 URL</td><td><code>https://&lt;account&gt;.blob.core.windows.net/&lt;container&gt;/&lt;key&gt;</code></td><td>Path-style / Virtual-hosted-style 两种</td></tr>
+          <tr><td>默认最大容量</td><td>约 5 PB（可开工单扩容）</td><td>—</td></tr>
+          <tr><td>默认最大请求速率</td><td>约 2 万次 / 秒（可扩容）</td><td>—</td></tr>
+          <tr><td>默认最大入站 / 出站</td><td>60 Gbps / 120 Gbps（可扩容）</td><td>—</td></tr>
+        </tbody>
+      </table>
+      </div>
+
+      <h2 id="create">创建存储账户</h2>
+      <p>项目推荐的标准配置（对应中间件选型）：</p>
+      <ul>
+        <li>类型：<strong>Standard（General Purpose v2）</strong></li>
+        <li>冗余：<strong>ZRS</strong>（可用区冗余）</li>
+        <li>命名空间：<strong>Flat namespace</strong>（不勾选 Enable hierarchical namespace）</li>
+        <li>访问层：<strong>Hot</strong></li>
+      </ul>
+      <div class="callout warn">
+        <span class="t">分层命名空间影响路径段上限</span>
+        未启用分层命名空间时 blob 名路径段 ≤ 254；启用后 ≤ 63（含容器名与主机名路径段）。对象存储型负载通常用 Flat namespace。
+      </div>
+
+      <h2 id="sdk">SDK 接入</h2>
+      <p>应用通过 Service Principal 或 Managed Identity 认证后用 SDK 读写 Blob。完整的 Java / Python / Go 示例（含分块上传、SAS 下载、Content-Type 设置）见子页：</p>
+      <div class="card-grid">
+        <a class="card" href="./06-blob-sdk.html">
+          <div class="num">子页</div><h3>Blob SDK 接入 →</h3>
+          <p>DefaultAzureCredential 与 Service Principal 认证、Java / Python / Go 上传下载、分块上传、SAS 令牌、Content-Type。</p>
+          <div class="tags"><span class="tag">Java</span><span class="tag">Python</span><span class="tag">Go</span></div>
+        </a>
+      </div>
+
+      <h2 id="azcopy">AzCopy 命令行</h2>
+      <p>AzCopy 用于把本地数据、AWS S3 数据等拷贝到 Blob，也支持账户间拷贝。安装：</p>
+      <span class="code-label">安装（Linux）</span>
+<pre><code>wget -O azcopy.tar.gz https://aka.ms/downloadazcopy-v10-linux
+tar -xf azcopy.tar.gz
+# 将解压出的 azcopy 放入 PATH</code></pre>
+      <h3>认证方式</h3>
+      <p><strong>方式一：Service Principal（环境变量）</strong></p>
+<pre><code>export AZCOPY_AUTO_LOGIN_TYPE="SPN"
+export AZCOPY_TENANT_ID="&lt;tenant-id&gt;"
+export AZCOPY_SPA_APPLICATION_ID="&lt;client-id&gt;"
+export AZCOPY_SPA_CLIENT_SECRET="&lt;client-secret&gt;"</code></pre>
+      <p><strong>方式二：交互式登录</strong>（有 Portal 登录权限时）</p>
+<pre><code>azcopy login</code></pre>
+      <div class="callout info"><span class="t">先确认存储是公网可达还是限 VNet</span>若存储账户限定某些 VNet / 子网访问，需从被授权子网内的机器执行 AzCopy，或为该机器开通访问。</div>
+
+      <h2 id="migration">数据迁移</h2>
+      <p>命令中的存储账户名、容器名、S3 路径均为占位，需替换。</p>
+      <span class="code-label">本地文件 → Blob</span>
+<pre><code># 上传当前目录所有 txt
+azcopy copy '*.txt' https://&lt;account&gt;.blob.core.windows.net/&lt;container&gt;
+# 查看容器内文件
+azcopy list https://&lt;account&gt;.blob.core.windows.net/&lt;container&gt;</code></pre>
+      <span class="code-label">本地文件夹 → Blob（递归）</span>
+<pre><code>azcopy copy /path/to/static/ https://&lt;account&gt;.blob.core.windows.net/static --recursive
+# 不保留顶层目录名：追加 --as-subdir=false</code></pre>
+      <span class="code-label">Blob 账户 → Blob 账户</span>
+<pre><code>azcopy copy \
+  https://&lt;account1&gt;.blob.core.windows.net/&lt;container&gt; \
+  https://&lt;account2&gt;.blob.core.windows.net/&lt;container&gt; --recursive=true</code></pre>
+      <span class="code-label">AWS S3 → Blob</span>
+<pre><code># 需先配置 AWS 凭据；详见 storage-use-azcopy-s3
+azcopy copy \
+  'https://&lt;bucket&gt;.s3.&lt;region&gt;.amazonaws.com/&lt;key&gt;' \
+  'https://&lt;account&gt;.blob.core.windows.net/&lt;container&gt;' --recursive=true</code></pre>
+
+      <h2 id="tools">图形化工具</h2>
+      <p>对运维 / 一次性操作，可用 <strong>Azure Storage Explorer</strong> 等图形化工具浏览容器、上传下载、生成 SAS，降低上手成本。生产数据流转仍建议用 SDK / AzCopy 以便自动化与审计。</p>
+
+    </article>
+  </div>
+
+  <div class="pager">
+    <a href="./05-resources-capacity.html"><div class="dir">← 上一页</div><div class="ttl">05 资源与容量规划</div></a>
+    <a class="next" href="./07-cloud-security.html"><div class="dir">下一页 →</div><div class="ttl">07 云安全</div></a>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="inner">
+    <div class="disclaimer"><strong>免责声明：</strong>本文档为通用实施模板，内容基于真实项目经验做匿名化重述。示例的订阅、网段、机型、人员均为占位，需结合实际环境验证；Azure 能力、配额与计费以官方文档与商务约定为准。</div>
+    <div>© 海外 Azure 云项目实施指南 · 架构师实践沉淀 · 仅供实施参考</div>
+  </div>
+</footer>
+
+</body>
+</html>

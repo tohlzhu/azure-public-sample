@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>04 · DNS 设计 — 海外 Azure 实施指南</title>
+<meta name="description" content="Private DNS Zone 集中共享、unbound 转发到 168.63.129.16、Private Endpoint 解析、多订阅与多区域 DNS 架构与迁移。">
+<link rel="stylesheet" href="./assets/style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <div class="bar">
+    <a class="brand" href="./index.html">
+      <svg class="logo" viewBox="0 0 23 23" aria-hidden="true"><rect x="1" y="1" width="10" height="10" fill="#f25022"/><rect x="12" y="1" width="10" height="10" fill="#7fba00"/><rect x="1" y="12" width="10" height="10" fill="#00a4ef"/><rect x="12" y="12" width="10" height="10" fill="#ffb900"/></svg>
+      海外 Azure 实施指南 <small>Azure Landing Guide</small>
+    </a>
+    <nav class="top-nav">
+      <a href="./01-planning-governance.html">规划治理</a>
+      <a href="./02-subscriptions-identity.html">订阅身份</a>
+      <a href="./03-network-architecture.html">网络</a>
+      <a href="./04-dns-design.html" class="active">DNS</a>
+      <a href="./05-resources-capacity.html">资源容量</a>
+      <a href="./06-storage.html">存储</a>
+      <a href="./07-cloud-security.html">安全</a>
+      <a href="./08-deployment-iac.html">部署</a>
+      <a href="./09-operations.html">运维</a>
+    </nav>
+  </div>
+</header>
+
+<div class="breadcrumb"><a href="./index.html">首页</a><span>›</span>04 DNS 设计</div>
+
+<main>
+  <div class="page">
+    <aside class="toc">
+      <strong>本页目录</strong>
+      <a href="#principle">核心原理与原则</a>
+      <a href="#flow">数据中心内解析流程</a>
+      <a href="#zone-config">Private DNS Zone 配置</a>
+      <a href="#unbound">unbound 转发部署</a>
+      <a href="#multi-sub">多订阅规范</a>
+      <a href="#multi-region">多区域架构</a>
+      <a href="#migration">现网迁移建议</a>
+      <a href="#limits">DNS VM 注意事项</a>
+    </aside>
+
+    <article class="content">
+      <h1>04 · DNS 设计</h1>
+      <p class="lead">名称解析是出海架构里最容易"看起来通了其实没通"的一环。核心思想只有一句：<strong>所有 Spoke 共用 Hub 中的同一套 Private DNS Zone，由 Hub 的 DNS Server 统一转发</strong>。本章给出原理、配置步骤、多订阅 / 多区域规范与迁移方法。</p>
+
+      <h2 id="principle">核心原理与原则</h2>
+      <div class="kv">
+        <div class="row"><div class="k">Private DNS Zone</div><div>提供内网 DNS 解析、不暴露公网；记录（A / CNAME）只能在已链接的 VNet 内解析</div></div>
+        <div class="row"><div class="k">Virtual Network Link</div><div>Zone 需"链接"到 VNet 才能解析；<strong>一个 Zone 可链接多个 VNet</strong>（关键点）</div></div>
+      </div>
+      <p>Hub-Spoke 下 DNS 共享的三条原则：</p>
+      <ol>
+        <li><strong>统一 DNS Zone</strong>：所有 Spoke 共用 Hub 中的同一个 Private DNS Zone。</li>
+        <li><strong>双向 VNet Peering</strong>：Hub ↔ 每个 Spoke 必须双向 Peering（已在 <a href="./03-network-architecture.html#topology">第 03 章</a> 建立）。</li>
+        <li><strong>自动注册</strong>：启用 <code>registration-enabled</code> 后，链接 VNet 中的 VM 会自动创建 A 记录。</li>
+      </ol>
+      <div class="callout info">
+        <span class="t">DNS Server 部署形态</span>
+        在公共订阅的 Hub VNet 的 application 子网中部署 <strong>3 台 DNS Server</strong>（安装 unbound），分布在 3 个不同可用区以保证高可用；建议各 Spoke 与 Hub 的 VNet DNS 都指向这 3 台的<strong>内网 IP</strong>。可选在前面挂一个内网负载均衡器（UDP 53）统一入口。
+      </div>
+
+      <h2 id="flow">数据中心内解析流程</h2>
+      <figure class="diagram">
+        <svg viewBox="0 0 820 230" role="img" aria-label="数据中心内 DNS 解析流程">
+          <defs>
+            <marker id="a4" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#0078d4"/></marker>
+          </defs>
+          <g font-family="Segoe UI, sans-serif" font-size="12" text-anchor="middle">
+            <rect x="20" y="90" width="130" height="50" rx="8" fill="#fff" stroke="#0078d4"/>
+            <text x="85" y="112" font-weight="600" fill="#004578">业务 VM</text>
+            <text x="85" y="128" font-size="10.5" fill="#797775">xxx.blob.core...</text>
+
+            <rect x="200" y="90" width="150" height="50" rx="8" fill="#deecf9" stroke="#0078d4"/>
+            <text x="275" y="110" font-weight="600" fill="#004578">Hub DNS Server×3</text>
+            <text x="275" y="126" font-size="10.5" fill="#797775">unbound 转发</text>
+
+            <rect x="400" y="90" width="170" height="50" rx="8" fill="#fde7e9" stroke="#a4262c"/>
+            <text x="485" y="110" font-weight="600" fill="#a4262c">Azure 平台 DNS</text>
+            <text x="485" y="126" font-size="10.5" fill="#797775">168.63.129.16</text>
+
+            <rect x="620" y="90" width="170" height="50" rx="8" fill="#dff6dd" stroke="#107c10"/>
+            <text x="705" y="110" font-weight="600" fill="#107c10">Private DNS Zone</text>
+            <text x="705" y="126" font-size="10.5" fill="#797775">返回内网 A 记录</text>
+
+            <line x1="150" y1="115" x2="198" y2="115" stroke="#0078d4" stroke-width="2" marker-end="url(#a4)"/>
+            <line x1="350" y1="115" x2="398" y2="115" stroke="#0078d4" stroke-width="2" marker-end="url(#a4)"/>
+            <line x1="570" y1="115" x2="618" y2="115" stroke="#0078d4" stroke-width="2" marker-end="url(#a4)"/>
+            <text x="705" y="170" font-size="11" fill="#484644">A → 10.x.x.x（内网）</text>
+          </g>
+        </svg>
+        <figcaption>图 1 · 业务 VM → Hub DNS → Azure 平台 DNS → Private DNS Zone</figcaption>
+      </figure>
+      <ol class="steps">
+        <li>VM 把 DNS 请求发往 3 台 Hub DNS Server。</li>
+        <li>DNS Server（unbound）将查询转发给 Azure 平台 DNS <code>168.63.129.16</code>，含 PaaS 的 Private Endpoint 域名（如 <code>privatelink.blob.core.windows.net</code>）。</li>
+        <li>平台 DNS 检查该 VNet 是否有对应 Private Endpoint，有则查 Private DNS Zone。</li>
+        <li>Private DNS Zone 返回内网 A 记录（如 <code>10.x.x.x</code>），VM 拿到真实内网地址。</li>
+      </ol>
+      <div class="callout tip">
+        <span class="t">Private Endpoint 对应用透明</span>
+        应用照常访问 <code>xxx.blob.core.windows.net</code>；该域名 CNAME 到 <code>xxx.privatelink.blob.core.windows.net</code>，后者再 A 记录到内网 IP。无需改业务代码即可走内网骨干访问 PaaS。
+      </div>
+
+      <h2 id="zone-config">Private DNS Zone 配置</h2>
+      <p>以一个内部域 <code>internal.contoso.com</code> 为例的标准四步（命令中的占位需替换）：</p>
+      <span class="code-label">步骤 1 · 创建 Private DNS Zone</span>
+<pre><code>az network private-dns zone create \
+  -g rg-hub-spoke \
+  -n internal.contoso.com</code></pre>
+      <span class="code-label">步骤 2 · 配置双向 VNet Peering（Hub ↔ Spoke）</span>
+<pre><code># Hub → Spoke
+az network vnet peering create \
+  -g rg-hub-spoke -n core-to-spoke1 --vnet-name vnet-core \
+  --remote-vnet-id /subscriptions/&lt;subscription-id&gt;/resourceGroups/rg-hub-spoke/providers/Microsoft.Network/virtualNetworks/vnet-spoke1 \
+  --allow-forwarded-traffic --allow-gateway-transit
+
+# Spoke → Hub（必须双向）
+az network vnet peering create \
+  -g rg-hub-spoke -n spoke1-to-core --vnet-name vnet-spoke1 \
+  --remote-vnet-id /subscriptions/&lt;subscription-id&gt;/resourceGroups/rg-hub-spoke/providers/Microsoft.Network/virtualNetworks/vnet-core \
+  --allow-forwarded-traffic --use-remote-gateways</code></pre>
+      <span class="code-label">步骤 3 · 链接所有 Spoke VNet 到 Zone</span>
+<pre><code>az network private-dns link vnet create \
+  -g rg-hub-spoke -n link-spoke1 -z internal.contoso.com \
+  --virtual-network /subscriptions/&lt;subscription-id&gt;/resourceGroups/rg-spoke1/providers/Microsoft.Network/virtualNetworks/vnet-spoke1 \
+  --registration-enabled true</code></pre>
+      <span class="code-label">步骤 4 · 创建 DNS 记录（或自动注册）</span>
+<pre><code>az network private-dns record-set a add-record \
+  -g rg-hub-spoke -z internal.contoso.com \
+  -n web -a 10.1.1.4</code></pre>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>注意点</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>同一订阅（推荐）</td><td>简化管理</td></tr>
+          <tr><td>跨订阅支持</td><td>Private DNS Zone 支持跨订阅链接 VNet</td></tr>
+          <tr><td>双向 Peering</td><td>Hub ↔ Spoke 必须双向</td></tr>
+          <tr><td>Spoke 间流量</td><td>需 Hub 启用 <code>allow-forwarded-traffic</code></td></tr>
+          <tr><td>链接上限</td><td>一个 Zone 默认最多链接约 1000 个 VNet</td></tr>
+        </tbody>
+      </table>
+      </div>
+
+      <h2 id="unbound">unbound 转发部署</h2>
+      <p>DNS Server 用 unbound 把请求转发到 <code>168.63.129.16</code>。以 Rocky 9.6 / Ubuntu 24.04 为例：</p>
+      <span class="code-label">安装与启用</span>
+<pre><code># Rocky: yum install unbound -y   |   Ubuntu: apt install unbound -y
+systemctl start unbound
+systemctl enable unbound</code></pre>
+      <p>编辑 <code>/etc/unbound/unbound.conf</code>（先备份）：</p>
+<pre><code>server:
+    interface: 10.115.68.6     # 改为本机内网 IP
+    interface: 127.0.0.1
+    access-control: 0.0.0.0/0 allow
+    username: ""
+    # 仅保留 iterator，注释掉 ipsecmod / validator：
+    module-config: "iterator"</code></pre>
+      <p>新增转发域 <code>/etc/unbound/conf.d/forward.conf</code>：</p>
+<pre><code>forward-zone:
+    name: "automq.private"     # 如使用 AutoMQ，需包含其私有域
+    forward-addr: 168.63.129.16
+forward-zone:
+    name: "."
+    forward-addr: 168.63.129.16</code></pre>
+      <span class="code-label">校验与重载</span>
+<pre><code>unbound-checkconf
+systemctl restart unbound      # 或 unbound-control reload</code></pre>
+      <div class="callout warn">
+        <span class="t">/etc/resolv.conf 会被重置</span>
+        把 <code>nameserver</code> 指向本机内网 IP 后，<code>/etc/resolv.conf</code> 可能被 NetworkManager 重置。可用 <code>chattr +i /etc/resolv.conf</code> 锁定，并 <code>nmcli conn up '&lt;connection&gt;'</code> 重新激活。3 台 DNS Server 配置一致后同步生效。
+      </div>
+
+      <h2 id="multi-sub">多订阅规范（非常重要）</h2>
+      <p>跨订阅访问 PaaS 时常见的坑：测试环境 VM 访问生产 PaaS，测试 DNS 查到的是测试 Private DNS Zone，里面没有生产 PaaS 的内网 IP，于是返回找不到 A 记录。</p>
+      <div class="callout danger">
+        <span class="t">规范</span>
+        <ul style="margin:6px 0">
+          <li>在<strong>生产订阅里提前手动创建好 Private DNS Zone</strong>。</li>
+          <li>新建其他订阅时，<strong>不要新建同名 Zone，而是复用生产环境里已有的 Zone</strong>（Private DNS Zone 是全球资源）。</li>
+        </ul>
+      </div>
+      <p>常用 Zone 示例（完整列表见微软 <em>Private Endpoint DNS</em> 文档）：</p>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th>Private DNS 名称</th><th>对应 Azure 服务</th></tr></thead>
+        <tbody>
+          <tr><td>privatelink.azurecr.io</td><td>容器镜像仓库 ACR</td></tr>
+          <tr><td>privatelink.&lt;region&gt;.azmk8s.io</td><td>AKS API Server</td></tr>
+          <tr><td>privatelink.mysql.database.azure.com</td><td>MySQL Flexible Server</td></tr>
+          <tr><td>privatelink.redis.azure.net</td><td>Azure Managed Redis</td></tr>
+          <tr><td>privatelink.blob.core.windows.net</td><td>Blob 存储</td></tr>
+        </tbody>
+      </table>
+      </div>
+
+      <h2 id="multi-region">多区域架构（非常重要）</h2>
+      <p>多区域部署时，各区域各建自己的 Core(Hub) VNet，但 <strong>Private DNS Zone 全局唯一、集中放在一个统一订阅</strong>（如 <code>global_tsp</code>）里，由各区域 Hub VNet 通过 VNet Link 共享。</p>
+      <figure class="diagram">
+        <svg viewBox="0 0 740 220" role="img" aria-label="多区域共享全局 Private DNS Zone">
+          <g font-family="Segoe UI, sans-serif" font-size="12.5" text-anchor="middle">
+            <rect x="270" y="14" width="200" height="46" rx="8" fill="#107c10"/>
+            <text x="370" y="34" fill="#fff" font-weight="600">全局 Private DNS Zone</text>
+            <text x="370" y="51" fill="#dff6dd" font-size="11">统一放在 global_tsp 订阅</text>
+            <g>
+              <rect x="60" y="130" width="200" height="60" rx="8" fill="#deecf9" stroke="#0078d4"/>
+              <text x="160" y="154" font-weight="600" fill="#004578">中东 Hub VNet</text>
+              <text x="160" y="172" font-size="11" fill="#797775">DNS Server×3</text>
+            </g>
+            <g>
+              <rect x="480" y="130" width="200" height="60" rx="8" fill="#deecf9" stroke="#0078d4"/>
+              <text x="580" y="154" font-weight="600" fill="#004578">新加坡 Hub VNet</text>
+              <text x="580" y="172" font-size="11" fill="#797775">DNS Server×3</text>
+            </g>
+            <line x1="300" y1="60" x2="180" y2="128" stroke="#107c10" stroke-width="2" stroke-dasharray="4 3"/>
+            <line x1="440" y1="60" x2="560" y2="128" stroke="#107c10" stroke-width="2" stroke-dasharray="4 3"/>
+            <text x="225" y="100" font-size="10.5" fill="#107c10">VNet Link</text>
+            <text x="520" y="100" font-size="10.5" fill="#107c10">VNet Link</text>
+          </g>
+        </svg>
+        <figcaption>图 2 · 多区域 Hub 共享同一套全局 Private DNS Zone</figcaption>
+      </figure>
+      <div class="callout info">
+        <span class="t">为什么可行</span>
+        创建 Private DNS Zone 时 Azure 将其作为<strong>全局资源</strong>存储，不依赖单个 VNet 或区域，可链接到不同区域的多个 VNet；即使某区域 VNet 中断，Zone 仍可用。因此中东与新加坡的 DNS Server 都能解析到同一订阅里的 A 记录。
+      </div>
+
+      <h2 id="migration">现网迁移建议</h2>
+      <p>若现网是"各 Spoke 各自建 Zone"的旧形态，建议<strong>分两阶段切换，不要直接删旧 Zone</strong>。以 MySQL Flexible Server 为例，目标状态：Hub 统一一个 <code>privatelink.mysql.database.azure.com</code>，3 台 Hub DNS Server，所有 Spoke 的 DNS 指向这 3 个私网 IP。</p>
+      <ol class="steps">
+        <li>盘点每个 Private Endpoint 的 FQDN、私网 IP、现有 zone / A 记录。</li>
+        <li>在 Hub 侧新建统一 Zone（用 resolution link，不自动注册）。</li>
+        <li>把每个现有 Private Endpoint 关联到该中央 Zone。</li>
+        <li>Hub 的 3 台 DNS Server 配置转发到 <code>168.63.129.16</code>。</li>
+        <li>每个 Spoke VNet 都改 DNS Server 为 Hub 的 3 个私网 IP（<strong>只改 Hub 不够，Peering 不继承 DNS 设置</strong>）。</li>
+        <li>重启 Spoke VM 或续租 DHCP。</li>
+        <li>验证 <code>nslookup &lt;server&gt;.mysql.database.azure.com</code> 返回 Private Endpoint IP。</li>
+        <li>验证无误后，再删除各 Spoke 里旧的同名 Zone。</li>
+      </ol>
+      <div class="callout warn">
+        <span class="t">VNET Integration vs Private Endpoint</span>
+        实践中发现：MySQL 同时开了 VNET Integration 与 Private Endpoint，但因 Zone 配置不当，实际只用了 VNET Integration。建议<strong>统一使用 Private Endpoint，走中央 Private DNS Zone</strong>，避免出现没有应用会访问的 <code>...private.mysql.database.azure.com</code> 这类无效记录。
+      </div>
+
+      <h2 id="limits">DNS VM 注意事项</h2>
+      <p>DNS Server 会响应大量内网 VM 的请求，主要受两类网络限制约束：</p>
+      <ul>
+        <li><strong>Inbound / Outbound flows</strong></li>
+        <li><strong>Inbound flow max creation rate（CPS）</strong></li>
+      </ul>
+      <p>可通过 VM 监控指标查看上述指标是否触顶；请求量过大时，<strong>提高 DNS VM 的机型（CPU 核数）</strong>即可缓解。AutoMQ 等组件会在 VNet 内自建 Private DNS Zone 并写 A 记录，与"集中式 Hub Zone"冲突，需手动同步——详见 <a href="./09-operations.html#automq">运维章节 · AutoMQ 遗留问题</a>。</p>
+
+    </article>
+  </div>
+
+  <div class="pager">
+    <a href="./03-network-architecture.html"><div class="dir">← 上一页</div><div class="ttl">03 网络架构</div></a>
+    <a class="next" href="./05-resources-capacity.html"><div class="dir">下一页 →</div><div class="ttl">05 资源与容量规划</div></a>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="inner">
+    <div class="disclaimer"><strong>免责声明：</strong>本文档为通用实施模板，内容基于真实项目经验做匿名化重述。示例的订阅、网段、机型、人员均为占位，需结合实际环境验证；Azure 能力、配额与计费以官方文档与商务约定为准。</div>
+    <div>© 海外 Azure 云项目实施指南 · 架构师实践沉淀 · 仅供实施参考</div>
+  </div>
+</footer>
+
+</body>
+</html>
